@@ -9,6 +9,7 @@ Advanced XSS scanning tool with automatic parameter discovery, hidden parameter 
 - **Context-aware XSS engine** — detects injection context (HTML body, attribute, tag, script) and crafts matching payloads
 - **Reflected XSS scanning** with evidence URLs
 - **DOM XSS scanning** — static source-to-sink analysis of inline and external JavaScript (taints variables assigned from `location.*`, `document.referrer`, `URLSearchParams.get()`, propagates copies, and flags flows into `innerHTML`, `outerHTML`, `document.write`, `insertAdjacentHTML`, `eval`, jQuery `.html()`)
+- **Scan reports** — `-r <dir>` writes `report.json` (full results) and `report.html` (standalone styled report)
 
 ## Usage
 
@@ -21,6 +22,7 @@ Options:
 ```
 -u, --url <url>        Target URL (required)
 -w, --wordlist <file>  Parameter wordlist (default: data/params.txt)
+-r, --report <dir>     Write report.json and report.html into <dir>
 --skip-hidden          Skip hidden parameter discovery
 --skip-scan            Skip reflected XSS scanning
 --skip-dom             Skip DOM XSS (source-to-sink) analysis
@@ -41,6 +43,7 @@ src/
     hidden.js          Hidden parameter detection via response diffing
     scanner.js         Reflected XSS scanning per parameter
     dom.js             DOM XSS static source-to-sink analysis
+    report.js          JSON + HTML report generation
 data/params.txt        Default parameter wordlist
 test/local-test.js     End-to-end test against a local server
 ```

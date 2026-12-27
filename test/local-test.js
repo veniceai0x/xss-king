@@ -1,9 +1,13 @@
 import http from 'node:http';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { discoverParams } from '../src/modules/discovery.js';
 import { findHiddenParams } from '../src/modules/hidden.js';
 import { scanParams } from '../src/modules/scanner.js';
 import { scanDomXss } from '../src/modules/dom.js';
+import { writeReports } from '../src/modules/report.js';
 
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
@@ -97,6 +101,32 @@ try {
     'static document.write should not be flagged'
   );
   console.log('PASS dom xss:', domFindings.map((f) => `${f.sink}<-${f.source}`).join(', '));
+
+  const reportDir = await mkdtemp(path.join(tmpdir(), 'xss-king-report-'));
+  try {
+    const report = {
+      tool: 'xss-king',
+      version: '0.1.0',
+      generatedAt: new Date().toISOString(),
+      target: `${base}/search?q=test`,
+      params: { html: ['q'], js: ['uid'], hidden },
+      reflectedXss: results,
+      domXss: domFindings,
+      summary: { htmlParams: 1, jsParams: 2, hiddenParams: hidden.length, reflectedVulnerable: 1, domFindings: domFindings.length },
+    };
+    const paths = await writeReports(reportDir, report);
+    const json = JSON.parse(await readFile(paths.jsonPath, 'utf8'));
+    assert.equal(json.target, `${base}/search?q=test`);
+    assert.equal(json.summary.reflectedVulnerable, 1);
+    assert.ok(json.params.hidden.some((h) => h.param === 'secret'));
+    const html = await readFile(paths.htmlPath, 'utf8');
+    assert.ok(html.includes('XSS-King Scan Report'));
+    assert.ok(html.includes('VULNERABLE'));
+    assert.ok(html.includes('innerHTML'));
+    console.log('PASS reports: JSON and HTML written and valid');
+  } finally {
+    await rm(reportDir, { recursive: true, force: true });
+  }
 
   console.log('\nAll tests passed.');
 } finally {

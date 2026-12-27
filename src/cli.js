@@ -6,6 +6,7 @@ import { discoverParams } from './modules/discovery.js';
 import { findHiddenParams } from './modules/hidden.js';
 import { scanParams } from './modules/scanner.js';
 import { scanDomXss } from './modules/dom.js';
+import { writeReports } from './modules/report.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -15,6 +16,7 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '-u' || arg === '--url') args.url = argv[++i];
     else if (arg === '-w' || arg === '--wordlist') args.wordlist = argv[++i];
+    else if (arg === '-r' || arg === '--report') args.reportDir = argv[++i];
     else if (arg === '--skip-hidden') args.skipHidden = true;
     else if (arg === '--skip-scan') args.skipScan = true;
     else if (arg === '--skip-dom') args.skipDom = true;
@@ -29,6 +31,7 @@ function usage() {
 Options:
   -u, --url <url>        Target URL (required)
   -w, --wordlist <file>  Parameter wordlist (default: data/params.txt)
+  -r, --report <dir>     Write report.json and report.html into <dir>
   --skip-hidden          Skip hidden parameter discovery
   --skip-scan            Skip reflected XSS scanning
   --skip-dom             Skip DOM XSS (source-to-sink) analysis
@@ -49,8 +52,9 @@ async function main() {
   console.log(`[*] HTML params: ${discovered.htmlParams.join(', ') || '(none)'}`);
   console.log(`[*] JS params: ${discovered.jsParams.join(', ') || '(none)'}`);
 
+  let domFindings = [];
   if (!args.skipDom) {
-    const domFindings = scanDomXss(discovered.scripts);
+    domFindings = scanDomXss(discovered.scripts);
     for (const f of domFindings) {
       console.log(`[+] DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
       console.log(`    ${f.snippet}`);
@@ -60,6 +64,7 @@ async function main() {
 
   const known = new Set([...discovered.htmlParams, ...discovered.jsParams]);
   let allParams = [...known];
+  let hiddenFindings = [];
 
   if (!args.skipHidden) {
     const wordlist = (await readFile(args.wordlist, 'utf8'))
@@ -71,15 +76,18 @@ async function main() {
     const hidden = await findHiddenParams(args.url, discovered.baseline.body, candidates, {
       limit: args.concurrency,
     });
+    hiddenFindings = hidden;
     for (const h of hidden) {
       console.log(`[+] Hidden param: ${h.param} (similarity ${h.similarity}${h.reflected ? ', reflected' : ''})`);
     }
     allParams = [...allParams, ...hidden.map((h) => h.param)];
   }
 
+  let scanResults = [];
   if (!args.skipScan) {
     console.log(`[*] Scanning ${allParams.length} params for XSS...`);
     const results = await scanParams(args.url, allParams);
+    scanResults = results;
     for (const r of results) {
       if (r.vulnerable) {
         console.log(`[+] XSS: param="${r.param}" context=${r.context} payload=${r.payload}`);
@@ -88,6 +96,31 @@ async function main() {
     }
     const vulnerable = results.filter((r) => r.vulnerable);
     console.log(`[*] Done. ${vulnerable.length} potentially vulnerable param(s) out of ${allParams.length} scanned.`);
+  }
+
+  if (args.reportDir) {
+    const report = {
+      tool: 'xss-king',
+      version: '0.1.0',
+      generatedAt: new Date().toISOString(),
+      target: args.url,
+      params: {
+        html: discovered.htmlParams,
+        js: discovered.jsParams,
+        hidden: hiddenFindings,
+      },
+      reflectedXss: scanResults,
+      domXss: domFindings,
+      summary: {
+        htmlParams: discovered.htmlParams.length,
+        jsParams: discovered.jsParams.length,
+        hiddenParams: hiddenFindings.length,
+        reflectedVulnerable: scanResults.filter((r) => r.vulnerable).length,
+        domFindings: domFindings.length,
+      },
+    };
+    const paths = await writeReports(args.reportDir, report);
+    console.log(`[*] Reports written: ${paths.jsonPath}, ${paths.htmlPath}`);
   }
 }
 

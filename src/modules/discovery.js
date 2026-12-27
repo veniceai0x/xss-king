@@ -3,7 +3,7 @@ import { extractParamsFromHtml, extractScripts, extractParamsFromJs } from '../c
 
 export async function discoverParams(baseUrl, preFetched = null) {
   const baseline = preFetched || await request(baseUrl);
-  if (!baseline.ok) {
+  if (!baseline.ok || baseline.status >= 400) {
     throw new Error(`Failed to fetch target: ${baseline.error || `HTTP ${baseline.status}`}`);
   }
   const htmlParams = extractParamsFromHtml(baseline.body);

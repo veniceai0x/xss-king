@@ -10,6 +10,10 @@ Advanced XSS scanning tool with automatic parameter discovery, hidden parameter 
 - **Reflected XSS scanning** with evidence URLs and escape-aware verification (escaped/unicode-escaped reflections are not false positives)
 - **DOM XSS scanning** — static source-to-sink analysis of inline and external JavaScript with configurable source/sink groups. Sources: `location.*` + `URLSearchParams` (`url`), `document.referrer/URL/documentURI/title/cookie`, `navigator.userAgent/appVersion/platform/language`, `window.name` (`browser`), `localStorage`/`sessionStorage` (`storage`), DOM element `.value` (`element`), function return values (`function`), `postMessage` events (`postmessage`), with expression-level taint propagation. Sinks: `innerHTML`/`outerHTML`/`insertAdjacentHTML` (`html`), `document.write` (`write`), `eval`/`new Function`/string `setTimeout` (`code`), event-handler `setAttribute` (`attribute`), `location` assignment/`window.open`/`srcdoc` (`navigation`), jQuery `.html()`/`.append()`/`.prepend()` (`jquery`). Findings in minified scripts are marked low confidence
 - **Crawling** — bare domains auto-crawl up to 5 same-origin pages (links + iframes); `--crawl <n>` / `--no-crawl` to control; each page gets parameter discovery, hidden param probing (configurable via `--hidden-pages`), reflected scanning, and DOM analysis
+- **Authenticated scanning** — custom headers (`-H "Name: value"`, repeatable) and cookies (`--cookie "a=b"`) for protected targets; HTTP error statuses surface as clear errors
+- **POST form scanning** — parses forms and injects payloads into POST fields, with the same context-aware verification as GET params
+- **Multi-step DOM taint** — tracks taint through storage objects (`DB.save(x)` → `DB.getPosts()`), `+=` assignments, and `innerHTML +=` sinks (e.g. XSS Game level 2 stored DOM XSS)
+- **Politeness & blind payloads** — `--delay <ms>` between requests; `--blind <callback-url>` adds callback payloads (you host the endpoint)
 - **Scan reports** — `-r <dir>` writes a structured `report.json` (summary + per-page params + findings) and a styled `report.html` dashboard (summary cards, findings tables with context/confidence badges, per-page parameter lists), including Content-Security-Policy presence
 
 ## Installation
@@ -68,6 +72,13 @@ node src/cli.js example.com -w ./my-params.txt --max-params 50
 node src/cli.js example.com --crawl 10     # crawl up to 10 same-origin pages
 node src/cli.js example.com --no-crawl     # disable crawling on a bare domain
 node src/cli.js example.com --hidden-pages 3   # probe hidden params on 3 pages (default: 1)
+
+# Authenticated scanning
+node src/cli.js example.com/admin -H "Authorization: Bearer TOKEN" --cookie "session=abc"
+
+# Politeness and blind XSS payloads
+node src/cli.js example.com --delay 200
+node src/cli.js example.com --blind "https://your-callback.example/xss"
 ```
 
 ## All commands with examples
@@ -201,8 +212,8 @@ test/local-test.js     End-to-end test against a local server
 ## Test
 
 ```bash
-node test/local-test.js    # 13 module test groups
-node test/flags-test.js    # 17 CLI flag checks against a live local server
+node test/local-test.js    # 14 module test groups
+node test/flags-test.js    # 25 CLI flag checks against a live local server
 ```
 
 The test spins up a loopback-only server and runs 13 test groups: discovery, hidden parameter detection, reflected XSS (vulnerable + escaped + JSON-in-script rejection), DOM XSS (taint, copy/expression propagation, function returns, storage, element values, postMessage, new sources/sinks, group filters), minified confidence, and report validity.

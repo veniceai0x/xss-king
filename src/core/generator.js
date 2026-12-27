@@ -21,6 +21,12 @@ const payloads = {
   'script-string:backtick': [BREAKOUT, '`;alert(1)//'],
 };
 
+const extraPayloads = {};
+
+export function setExtraPayloads(context, list) {
+  extraPayloads[context] = list;
+}
+
 export function payloadsFor(context) {
-  return payloads[context] || payloads.html;
+  return [...(payloads[context] || payloads.html), ...(extraPayloads[context] || [])];
 }

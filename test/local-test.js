@@ -51,6 +51,26 @@ function reflectInput() {
     res.end(`<html><body><p>Hello ${name}</p></body></html>`);
     return;
   }
+  if (u.pathname === '/domstore') {
+    res.end(`<html><body><div id="out"></div><input id="post-content">
+<script>
+const DB = { data: [] };
+function display() {
+  const posts = DB.getPosts();
+  let html = '';
+  for (let i = 0; i < posts.length; i++) {
+    html += '<blockquote>' + posts[i].message + '</blockquote>';
+  }
+  document.getElementById('out').innerHTML += html;
+}
+function save() {
+  const message = document.getElementById('post-content').value;
+  DB.save(message);
+}
+</script>
+</body></html>`);
+    return;
+  }
   if (u.pathname === '/dommore') {
     res.end(`<html><body><div id="x"></div><div id="y"></div><div id="z"></div><div id="w"></div><div id="v"></div>
 <script>
@@ -201,6 +221,14 @@ try {
   assert.ok(filtered.some((f) => f.variable === 'combined'), 'url group + html sinks should still match');
   console.log('PASS dom filters: source and sink group selection');
 
+  const storeDiscovered = await discoverParams(`${base}/domstore`);
+  const storeFindings = scanDomXss(storeDiscovered.scripts);
+  assert.ok(
+    storeFindings.some((f) => f.sink === 'innerHTML' && f.variable === 'html'),
+    'multi-step flow (input -> DB.save -> DB.getPosts -> html += -> innerHTML +=) should be flagged'
+  );
+  console.log('PASS dom multi-step:', storeFindings.map((f) => `${f.sink}<-${f.variable || f.source}`).join(', '));
+
   const minifiedFindings = scanDomXss([{ url: 'http://x/min.js', code: 'var h=location.hash;document.getElementById("x").innerHTML=h;' + 'a'.repeat(1000) }]);
   assert.ok(minifiedFindings.every((f) => f.confidence === 'low'), 'minified script findings should be low confidence');
   console.log('PASS dom: minified findings marked low confidence');
@@ -212,24 +240,32 @@ try {
       version: '0.1.0',
       generatedAt: new Date().toISOString(),
       target: `${base}/search?q=test`,
-      params: { html: ['q'], js: ['uid'], hidden },
-      reflectedXss: results,
+      crawl: { enabled: false, maxPages: 0, pages: [`${base}/search?q=test`] },
+      security: { csp: false },
+      domConfig: null,
+      summary: { pages: 1, htmlParams: 1, jsParams: 2, hiddenParams: hidden.length, reflectedVulnerable: 1, domFindings: domFindings.length },
+      pages: [{ url: `${base}/search?q=test`, params: { html: ['q'], js: ['uid'], hidden }, reflectedXss: results }],
       domXss: domFindings,
-      summary: { htmlParams: 1, jsParams: 2, hiddenParams: hidden.length, reflectedVulnerable: 1, domFindings: domFindings.length },
     };
     const paths = await writeReports(reportDir, report);
     const json = JSON.parse(await readFile(paths.jsonPath, 'utf8'));
     assert.equal(json.target, `${base}/search?q=test`);
     assert.equal(json.summary.reflectedVulnerable, 1);
-    assert.ok(json.params.hidden.some((h) => h.param === 'secret'));
+    assert.ok(json.pages[0].params.hidden.some((h) => h.param === 'secret'));
     const html = await readFile(paths.htmlPath, 'utf8');
     assert.ok(html.includes('XSS-King Scan Report'));
     assert.ok(html.includes('VULNERABLE'));
     assert.ok(html.includes('innerHTML'));
-    console.log('PASS reports: JSON and HTML written and valid');
+    assert.ok(html.includes('class="cards"'));
+    console.log('PASS reports: structured JSON and styled HTML written and valid');
   } finally {
     await rm(reportDir, { recursive: true, force: true });
   }
+
+  const { setExtraPayloads, payloadsFor } = await import('../src/core/generator.js');
+  setExtraPayloads('html', [`<script>fetch('https://callback.example/x')</script>`]);
+  assert.ok(payloadsFor('html').some((p) => p.includes('callback.example')), 'extra blind payloads included');
+  console.log('PASS generator: extra blind payloads');
 
   console.log('\nAll tests passed.');
 } finally {

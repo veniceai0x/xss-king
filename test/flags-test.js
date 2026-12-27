@@ -20,6 +20,38 @@ const server = http.createServer((req, res) => {
     res.end(`var h=location.hash;document.getElementById('m').innerHTML=h;` + 'a'.repeat(2000));
     return;
   }
+  if (u.pathname === '/auth') {
+    const key = req.headers['x-api-key'];
+    const cookie = req.headers.cookie || '';
+    if (key === 'secret' && cookie.includes('session=abc')) {
+      res.end(`<html><body><form><input name="tok"></form><p>ok</p></body></html>`);
+    } else {
+      res.statusCode = 403;
+      res.end('forbidden');
+    }
+    return;
+  }
+  if (u.pathname === '/post') {
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const comment = new URLSearchParams(body).get('comment') || '';
+        res.end(`<html><body><p>Comment: ${comment}</p></body></html>`);
+      });
+      return;
+    }
+    res.end(`<html><body><form method="POST" action="/post"><input name="comment"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/') {
+    res.end(`<html><body><h1>Index</h1><a href="/full">Full</a> <a href="/about">About</a></body></html>`);
+    return;
+  }
+  if (u.pathname === '/about') {
+    res.end(`<html><body><h1>About</h1><form><input name="city"></form></body></html>`);
+    return;
+  }
   if (u.pathname === '/full') {
     const q = u.searchParams.get('q') || '';
     res.end(`<html><body><h1>Hey ${q}</h1><form><input name="q"></form><div id="x"></div><div id="m"></div>
@@ -168,6 +200,74 @@ try {
     const r = await run([target, '-w', 'tiny.txt', '--skip-scan', '--skip-dom', '--no-report']);
     check('-w custom wordlist controls probing count', () => {
       assert.ok(r.out.includes('Probing 2 hidden parameter candidates'), r.out);
+    });
+  }
+
+  {
+    const base = `http://127.0.0.1:${port}`;
+    const r = await run([`${base}/`, '--skip-hidden']);
+    check('bare domain auto-crawls same-origin pages', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(r.out.includes('Crawled'), r.out);
+      assert.ok(r.out.includes(`/about`), r.out);
+      assert.ok(r.out.includes(`/full`), r.out);
+    });
+    const report = JSON.parse(await readFile(path.join(workDir, 'reports/report.json'), 'utf8'));
+    check('crawl report contains pages array', () => {
+      assert.equal(report.crawl.enabled, true);
+      assert.ok(report.pages.length >= 3, JSON.stringify(report.pages.map((p) => p.url)));
+      assert.equal(report.summary.pages, report.pages.length);
+    });
+    await rm(path.join(workDir, 'reports'), { recursive: true, force: true });
+  }
+
+  {
+    const base = `http://127.0.0.1:${port}`;
+    const r = await run([`${base}/`, '--no-crawl', '--skip-hidden', '--no-report']);
+    check('--no-crawl scans only the seed page', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(!r.out.includes('Crawled'), r.out);
+      assert.equal(r.out.split('[*] Page:').length - 1, 1, r.out);
+    });
+  }
+
+  {
+    const base = `http://127.0.0.1:${port}`;
+    const r = await run([`${base}/`, '--crawl', '2', '--skip-hidden', '--no-report']);
+    check('--crawl n limits page count', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.equal(r.out.split('[*] Page:').length - 1, 2, r.out);
+    });
+  }
+
+  {
+    const authUrl = `http://127.0.0.1:${port}/auth`;
+    const ok = await run([authUrl, '-H', 'x-api-key: secret', '--cookie', 'session=abc', '--skip-hidden', '--skip-dom', '--no-report']);
+    check('-H header and --cookie authenticate requests', () => {
+      assert.equal(ok.code, 0, ok.out);
+      assert.ok(ok.out.includes('HTML params: tok'), ok.out);
+    });
+    const denied = await run([authUrl, '--skip-hidden', '--skip-dom', '--no-report']);
+    check('missing auth surfaces HTTP 403 error', () => {
+      assert.equal(denied.code, 1, denied.out);
+      assert.ok(denied.out.includes('403'), denied.out);
+    });
+  }
+
+  {
+    const postUrl = `http://127.0.0.1:${port}/post`;
+    const r = await run([postUrl, '--skip-hidden', '--skip-dom', '--no-report']);
+    check('POST form fields scanned for XSS', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(r.out.includes('POST form'), r.out);
+      assert.ok(r.out.includes('param="comment"'), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--skip-scan', '--skip-dom', '--delay', '10', '--blind', 'https://callback.example/x', '--no-report']);
+    check('--delay and --blind flags accepted', () => {
+      assert.equal(r.code, 0, r.out);
     });
   }
 

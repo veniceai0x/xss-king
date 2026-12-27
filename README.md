@@ -9,7 +9,12 @@ Advanced XSS scanning tool with automatic parameter discovery, hidden parameter 
 - **Context-aware XSS engine** — detects injection context (HTML body, attribute, tag, script code, script string literals) and crafts payloads that can actually execute in that context (script breakout, quote breakout)
 - **Reflected XSS scanning** with evidence URLs and escape-aware verification (escaped/unicode-escaped reflections are not false positives)
 - **DOM XSS scanning** — static source-to-sink analysis of inline and external JavaScript with configurable source/sink groups. Sources: `location.*` + `URLSearchParams` (`url`), `document.referrer/URL/documentURI/title/cookie`, `navigator.userAgent/appVersion/platform/language`, `window.name` (`browser`), `localStorage`/`sessionStorage` (`storage`), DOM element `.value` (`element`), function return values (`function`), `postMessage` events (`postmessage`), with expression-level taint propagation. Sinks: `innerHTML`/`outerHTML`/`insertAdjacentHTML` (`html`), `document.write` (`write`), `eval`/`new Function`/string `setTimeout` (`code`), event-handler `setAttribute` (`attribute`), `location` assignment/`window.open`/`srcdoc` (`navigation`), jQuery `.html()`/`.append()`/`.prepend()` (`jquery`). Findings in minified scripts are marked low confidence
-- **Scan reports** — `-r <dir>` writes `report.json` (full results) and `report.html` (standalone styled report), including Content-Security-Policy presence
+- **Crawling** — bare domains auto-crawl up to 5 same-origin pages (links + iframes); `--crawl <n>` / `--no-crawl` to control; each page gets parameter discovery, hidden param probing (configurable via `--hidden-pages`), reflected scanning, and DOM analysis
+- **Authenticated scanning** — custom headers (`-H "Name: value"`, repeatable) and cookies (`--cookie "a=b"`) for protected targets; HTTP error statuses surface as clear errors
+- **POST form scanning** — parses forms and injects payloads into POST fields, with the same context-aware verification as GET params
+- **Multi-step DOM taint** — tracks taint through storage objects (`DB.save(x)` → `DB.getPosts()`), `+=` assignments, and `innerHTML +=` sinks (e.g. XSS Game level 2 stored DOM XSS)
+- **Politeness & blind payloads** — `--delay <ms>` between requests; `--blind <callback-url>` adds callback payloads (you host the endpoint)
+- **Scan reports** — `-r <dir>` writes a structured `report.json` (summary + per-page params + findings) and a styled `report.html` dashboard (summary cards, findings tables with context/confidence badges, per-page parameter lists), including Content-Security-Policy presence
 
 ## Installation
 
@@ -31,6 +36,8 @@ node src/cli.js https://target.example/page?id=1
 ```
 
 This runs the full pipeline (parameter discovery + hidden parameters + reflected XSS + DOM XSS) and writes `reports/report.html` (open in a browser) and `reports/report.json` (raw results).
+
+**Bare domains auto-crawl**: when you give only a domain, the tool crawls up to 5 same-origin pages (links + iframes), scans each page for parameters and hidden parameters, validates reflected XSS, and aggregates everything into one structured report.
 
 Optional shortcut after `npm link`: `xss-king example.com`.
 
@@ -60,6 +67,18 @@ node src/cli.js example.com --skip-hidden --skip-scan --dom-sources browser --do
 
 # Custom wordlist / param cap
 node src/cli.js example.com -w ./my-params.txt --max-params 50
+
+# Crawl control
+node src/cli.js example.com --crawl 10     # crawl up to 10 same-origin pages
+node src/cli.js example.com --no-crawl     # disable crawling on a bare domain
+node src/cli.js example.com --hidden-pages 3   # probe hidden params on 3 pages (default: 1)
+
+# Authenticated scanning
+node src/cli.js example.com/admin -H "Authorization: Bearer TOKEN" --cookie "session=abc"
+
+# Politeness and blind XSS payloads
+node src/cli.js example.com --delay 200
+node src/cli.js example.com --blind "https://your-callback.example/xss"
 ```
 
 ## All commands with examples
@@ -150,6 +169,26 @@ node src/cli.js -u "https://target.example/search?q=x" --skip-hidden --skip-dom 
 
 Contexts reported for reflected XSS: `html`, `attribute`, `tag`, `script` (code), `script-string:single|double|backtick`.
 
+## Browser mode (optional)
+
+For JavaScript-rendered crawling and live verification that payloads actually execute, install Playwright (optional dependency):
+
+```bash
+npm install
+npx playwright install chromium
+```
+
+```bash
+node src/cli.js example.com --browser              # JS-rendered crawl + rendered-DOM discovery + live verification
+node src/cli.js example.com/page --browser         # render a single page and verify findings
+```
+
+- Crawling follows links and iframes added by JavaScript, not just static HTML
+- Parameter discovery runs on the rendered DOM
+- Every reflected XSS finding is loaded in a real browser — `VERIFIED` in the report means the payload executed (alert dialog detected)
+- If your network uses a TLS-intercepting proxy, set `XSS_KING_BROWSER_IGNORE_CERT=1`
+- The core tool works without Playwright; browser mode prints install instructions if it's missing
+
 ## Project structure
 
 ```
@@ -163,41 +202,25 @@ src/
   modules/
     discovery.js       Parameter discovery from HTML + JS; retains script code
     hidden.js          Hidden parameter detection via response diffing
-    scanner.js         Reflected XSS scanning per parameter
+    scanner.js         Reflected + POST form XSS scanning per parameter
     dom.js             DOM XSS static source-to-sink analysis
+    crawler.js         Same-origin crawler (links + iframes)
+    browser.js         Optional Playwright browser mode (render, crawl, verify)
+    local-proxy.js     Loopback proxy for authenticated upstream proxies
     report.js          JSON + HTML report generation
 data/params.txt        Default parameter wordlist (153 entries)
-test/local-test.js     End-to-end test against a local server
-```
-
-## Project structure
-
-```
-src/
-  cli.js               Entry point / orchestration
-  core/
-    requester.js       HTTP client + concurrency helper
-    parser.js          HTML/JS parameter & script extraction
-    context.js         Injection context detection
-    generator.js       Context-aware payloads
-  modules/
-    discovery.js       Parameter discovery from HTML + JS; retains script code
-    hidden.js          Hidden parameter detection via response diffing
-    scanner.js         Reflected XSS scanning per parameter
-    dom.js             DOM XSS static source-to-sink analysis
-    report.js          JSON + HTML report generation
-data/params.txt        Default parameter wordlist
-test/local-test.js     End-to-end test against a local server
+test/                  Module, CLI flag, and browser test suites
 ```
 
 ## Test
 
 ```bash
-node test/local-test.js    # 13 module test groups
-node test/flags-test.js    # 17 CLI flag checks against a live local server
+node test/local-test.js    # 14 module test groups
+node test/flags-test.js    # 25 CLI flag checks against a live local server
+node test/browser-test.js  # 5 browser tests (skips if Playwright/browser unavailable)
 ```
 
-The test spins up a loopback-only server and runs 13 test groups: discovery, hidden parameter detection, reflected XSS (vulnerable + escaped + JSON-in-script rejection), DOM XSS (taint, copy/expression propagation, function returns, storage, element values, postMessage, new sources/sinks, group filters), minified confidence, and report validity.
+All tests spin up loopback-only servers. `local-test.js` covers 14 module test groups (discovery, hidden params, reflected XSS incl. JSON-in-script rejection, DOM XSS taint/propagation/multi-step flows, reports); `flags-test.js` runs 25 CLI flag checks against a live server; `browser-test.js` covers JS rendering, JS-rendered crawling, and live browser verification (skips if Playwright is unavailable).
 
 ## Disclaimer
 

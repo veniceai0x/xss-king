@@ -9,8 +9,11 @@ const SINK_GROUPS = {
   html: [
     { name: 'innerHTML', re: /\.innerHTML\s*=\s*([^;]+)/g },
     { name: 'innerHTML', re: /\.innerHTML\s*=\s*`([^`]*)`/g },
+    { name: 'innerHTML', re: /\.innerHTML\s*\+=\s*([^;]+)/g },
+    { name: 'innerHTML', re: /\.innerHTML\s*\+=\s*`([^`]*)`/g },
     { name: 'outerHTML', re: /\.outerHTML\s*=\s*([^;]+)/g },
     { name: 'outerHTML', re: /\.outerHTML\s*=\s*`([^`]*)`/g },
+    { name: 'outerHTML', re: /\.outerHTML\s*\+=\s*([^;]+)/g },
     { name: 'insertAdjacentHTML', re: /insertAdjacentHTML\(\s*['"][^'"]*['"]\s*,\s*([^)]+)\)/g },
   ],
   write: [
@@ -105,21 +108,45 @@ function findTaintedVars(js, groups) {
     }
   }
   const taintedFunctions = new Set();
+  const taintedObjects = new Set();
+  const rhsTainted = (rhs) => {
+    for (const [v, src] of tainted) {
+      if (containsVar(rhs, v)) return src;
+    }
+    for (const o of taintedObjects) {
+      if (new RegExp(`\\b${escapeRegExp(o)}\\s*\\.\\s*\\w+\\s*\\(`).test(rhs)) return `${o}.*()`;
+    }
+    return null;
+  };
   let changed = true;
   let rounds = 0;
   while (changed && rounds < 5) {
     changed = false;
     rounds++;
+    for (const m of js.matchAll(/([A-Za-z_$][\w$]*)\.(?:save|set|put|store|add)\(\s*([A-Za-z_$][\w$]*)/g)) {
+      if (tainted.has(m[2]) && !taintedObjects.has(m[1])) {
+        taintedObjects.add(m[1]);
+        changed = true;
+      }
+    }
     const exprRe = /(?:^|[;\s])(?:var\s+|let\s+|const\s+)?([A-Za-z_$][\w$]*)\s*=\s*([^;]+);/g;
     for (const m of js.matchAll(exprRe)) {
       const [, lhs, rhs] = m;
       if (tainted.has(lhs)) continue;
-      for (const [v, src] of tainted) {
-        if (containsVar(rhs, v)) {
-          tainted.set(lhs, src);
-          changed = true;
-          break;
-        }
+      const src = rhsTainted(rhs);
+      if (src) {
+        tainted.set(lhs, src);
+        changed = true;
+      }
+    }
+    const augRe = /(?:^|[;\s])(?:var\s+|let\s+|const\s+)?([A-Za-z_$][\w$]*)\s*\+=\s*([^;]+);/g;
+    for (const m of js.matchAll(augRe)) {
+      const [, lhs, rhs] = m;
+      if (tainted.has(lhs)) continue;
+      const src = rhsTainted(rhs);
+      if (src) {
+        tainted.set(lhs, src);
+        changed = true;
       }
     }
     if (groups.has('function')) {

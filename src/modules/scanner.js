@@ -1,4 +1,4 @@
-import { request, buildUrl } from '../core/requester.js';
+import { request, buildUrl, mapLimit } from '../core/requester.js';
 import { detectContext } from '../core/context.js';
 import { payloadsFor } from '../core/generator.js';
 
@@ -13,27 +13,45 @@ function isRawReflection(body, payload) {
   return false;
 }
 
-export async function scanParam(baseUrl, param) {
+async function probeAndVerify(send, evidenceUrl) {
   const marker = `xkm${Math.random().toString(36).slice(2)}`;
-  const probe = await request(buildUrl(baseUrl, param, marker));
+  const probe = await send(marker);
   if (!probe.ok) return null;
   const markerIndex = probe.body.indexOf(marker);
   if (markerIndex === -1) return null;
   const context = detectContext(probe.body, markerIndex);
   for (const payload of payloadsFor(context)) {
-    const res = await request(buildUrl(baseUrl, param, payload));
+    const res = await send(payload);
     if (!res.ok) continue;
     if (isRawReflection(res.body, payload)) {
-      return {
-        param,
-        context,
-        payload,
-        url: buildUrl(baseUrl, param, payload),
-        vulnerable: true,
-      };
+      return { context, payload, vulnerable: true, url: evidenceUrl(payload) };
     }
   }
-  return { param, context, vulnerable: false };
+  return { context, vulnerable: false, url: evidenceUrl(marker) };
+}
+
+export async function scanParam(baseUrl, param) {
+  const result = await probeAndVerify(
+    (value) => request(buildUrl(baseUrl, param, value)),
+    (value) => buildUrl(baseUrl, param, value)
+  );
+  if (!result) return null;
+  return { param, ...result };
+}
+
+export async function scanPostParam(form, field) {
+  const send = (value) => {
+    const data = new URLSearchParams();
+    for (const f of form.fields) data.set(f, f === field ? value : 'test');
+    return request(form.action, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: data.toString(),
+    });
+  };
+  const result = await probeAndVerify(send, () => `${form.action} (POST field: ${field})`);
+  if (!result) return null;
+  return { param: field, form: form.action, method: 'POST', ...result };
 }
 
 export async function scanParams(baseUrl, params, { limit = 5 } = {}) {
@@ -48,4 +66,15 @@ export async function scanParams(baseUrl, params, { limit = 5 } = {}) {
   }
   await Promise.all(Array.from({ length: Math.min(limit, params.length) }, worker));
   return findings;
+}
+
+export async function scanPostForms(forms, { limit = 5, maxFieldsPerForm = 10 } = {}) {
+  const postForms = forms.filter((f) => f.method === 'POST');
+  const jobs = [];
+  for (const form of postForms) {
+    for (const field of form.fields.slice(0, maxFieldsPerForm)) {
+      jobs.push({ form, field });
+    }
+  }
+  return mapLimit(jobs, limit, async ({ form, field }) => scanPostParam(form, field));
 }

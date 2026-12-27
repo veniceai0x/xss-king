@@ -1,10 +1,10 @@
 import { request, mapLimit } from '../core/requester.js';
 import { extractParamsFromHtml, extractScripts, extractParamsFromJs } from '../core/parser.js';
 
-export async function discoverParams(baseUrl) {
-  const baseline = await request(baseUrl);
-  if (!baseline.ok) {
-    throw new Error(`Failed to fetch target: ${baseline.error}`);
+export async function discoverParams(baseUrl, preFetched = null) {
+  const baseline = preFetched || await request(baseUrl);
+  if (!baseline.ok || baseline.status >= 400) {
+    throw new Error(`Failed to fetch target: ${baseline.error || `HTTP ${baseline.status}`}`);
   }
   const htmlParams = extractParamsFromHtml(baseline.body);
   const { srcs, inline } = extractScripts(baseline.body);

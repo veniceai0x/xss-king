@@ -14,6 +14,31 @@ export function extractParamsFromHtml(html) {
   return [...params];
 }
 
+export function extractForms(html, baseUrl) {
+  const forms = [];
+  for (const m of html.matchAll(/<form[^>]*>[\s\S]*?<\/form>/gi)) {
+    const block = m[0];
+    const tagEnd = block.indexOf('>');
+    const tag = block.slice(0, tagEnd + 1);
+    const actionMatch = tag.match(/\baction\s*=\s*["']([^"']*)["']/i);
+    const methodMatch = tag.match(/\bmethod\s*=\s*["']?(\w+)/i);
+    let action = baseUrl;
+    if (actionMatch) {
+      try {
+        action = new URL(actionMatch[1] || baseUrl, baseUrl).toString();
+      } catch {}
+    }
+    const method = (methodMatch ? methodMatch[1] : 'GET').toUpperCase();
+    const fields = [
+      ...new Set(
+        [...block.matchAll(/<(?:input|select|textarea)[^>]*\bname\s*=\s*["']?([^\s"'>]+)/gi)].map((x) => x[1])
+      ),
+    ];
+    if (fields.length > 0) forms.push({ action, method, fields });
+  }
+  return forms;
+}
+
 export function extractScripts(html) {
   const srcs = [];
   const inline = [];

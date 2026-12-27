@@ -1,20 +1,31 @@
-export async function request(url, { timeout = 10000, headers = {} } = {}) {
+let defaults = { headers: {}, delay: 0 };
+
+export function configureRequests({ headers = {}, delay = 0 } = {}) {
+  defaults = { headers, delay };
+}
+
+export async function request(url, { timeout = 10000, headers = {}, method = 'GET', body = null } = {}) {
+  if (defaults.delay > 0) {
+    await new Promise((resolve) => setTimeout(resolve, defaults.delay));
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   const start = Date.now();
   try {
     const res = await fetch(url, {
+      method,
+      body,
       signal: controller.signal,
-      headers: { 'user-agent': 'xss-king/0.1', ...headers },
+      headers: { 'user-agent': 'xss-king/0.1', ...defaults.headers, ...headers },
       redirect: 'follow',
     });
-    const body = await res.text();
+    const text = await res.text();
     return {
       url,
       ok: true,
       status: res.status,
       headers: Object.fromEntries(res.headers),
-      body,
+      body: text,
       time: Date.now() - start,
     };
   } catch (err) {

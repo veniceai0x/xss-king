@@ -20,6 +20,14 @@ const server = http.createServer((req, res) => {
     res.end(`var h=location.hash;document.getElementById('m').innerHTML=h;` + 'a'.repeat(2000));
     return;
   }
+  if (u.pathname === '/') {
+    res.end(`<html><body><h1>Index</h1><a href="/full">Full</a> <a href="/about">About</a></body></html>`);
+    return;
+  }
+  if (u.pathname === '/about') {
+    res.end(`<html><body><h1>About</h1><form><input name="city"></form></body></html>`);
+    return;
+  }
   if (u.pathname === '/full') {
     const q = u.searchParams.get('q') || '';
     res.end(`<html><body><h1>Hey ${q}</h1><form><input name="q"></form><div id="x"></div><div id="m"></div>
@@ -168,6 +176,43 @@ try {
     const r = await run([target, '-w', 'tiny.txt', '--skip-scan', '--skip-dom', '--no-report']);
     check('-w custom wordlist controls probing count', () => {
       assert.ok(r.out.includes('Probing 2 hidden parameter candidates'), r.out);
+    });
+  }
+
+  {
+    const base = `http://127.0.0.1:${port}`;
+    const r = await run([`${base}/`, '--skip-hidden']);
+    check('bare domain auto-crawls same-origin pages', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(r.out.includes('Crawled'), r.out);
+      assert.ok(r.out.includes(`/about`), r.out);
+      assert.ok(r.out.includes(`/full`), r.out);
+    });
+    const report = JSON.parse(await readFile(path.join(workDir, 'reports/report.json'), 'utf8'));
+    check('crawl report contains pages array', () => {
+      assert.equal(report.crawl.enabled, true);
+      assert.ok(report.pages.length >= 3, JSON.stringify(report.pages.map((p) => p.url)));
+      assert.equal(report.summary.pages, report.pages.length);
+    });
+    await rm(path.join(workDir, 'reports'), { recursive: true, force: true });
+  }
+
+  {
+    const base = `http://127.0.0.1:${port}`;
+    const r = await run([`${base}/`, '--no-crawl', '--skip-hidden', '--no-report']);
+    check('--no-crawl scans only the seed page', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(!r.out.includes('Crawled'), r.out);
+      assert.equal(r.out.split('[*] Page:').length - 1, 1, r.out);
+    });
+  }
+
+  {
+    const base = `http://127.0.0.1:${port}`;
+    const r = await run([`${base}/`, '--crawl', '2', '--skip-hidden', '--no-report']);
+    check('--crawl n limits page count', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.equal(r.out.split('[*] Page:').length - 1, 2, r.out);
     });
   }
 

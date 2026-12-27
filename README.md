@@ -9,7 +9,8 @@ Advanced XSS scanning tool with automatic parameter discovery, hidden parameter 
 - **Context-aware XSS engine** — detects injection context (HTML body, attribute, tag, script code, script string literals) and crafts payloads that can actually execute in that context (script breakout, quote breakout)
 - **Reflected XSS scanning** with evidence URLs and escape-aware verification (escaped/unicode-escaped reflections are not false positives)
 - **DOM XSS scanning** — static source-to-sink analysis of inline and external JavaScript with configurable source/sink groups. Sources: `location.*` + `URLSearchParams` (`url`), `document.referrer/URL/documentURI/title/cookie`, `navigator.userAgent/appVersion/platform/language`, `window.name` (`browser`), `localStorage`/`sessionStorage` (`storage`), DOM element `.value` (`element`), function return values (`function`), `postMessage` events (`postmessage`), with expression-level taint propagation. Sinks: `innerHTML`/`outerHTML`/`insertAdjacentHTML` (`html`), `document.write` (`write`), `eval`/`new Function`/string `setTimeout` (`code`), event-handler `setAttribute` (`attribute`), `location` assignment/`window.open`/`srcdoc` (`navigation`), jQuery `.html()`/`.append()`/`.prepend()` (`jquery`). Findings in minified scripts are marked low confidence
-- **Scan reports** — `-r <dir>` writes `report.json` (full results) and `report.html` (standalone styled report), including Content-Security-Policy presence
+- **Crawling** — bare domains auto-crawl up to 5 same-origin pages (links + iframes); `--crawl <n>` / `--no-crawl` to control; each page gets parameter discovery, hidden param probing (configurable via `--hidden-pages`), reflected scanning, and DOM analysis
+- **Scan reports** — `-r <dir>` writes a structured `report.json` (summary + per-page params + findings) and a styled `report.html` dashboard (summary cards, findings tables with context/confidence badges, per-page parameter lists), including Content-Security-Policy presence
 
 ## Installation
 
@@ -31,6 +32,8 @@ node src/cli.js https://target.example/page?id=1
 ```
 
 This runs the full pipeline (parameter discovery + hidden parameters + reflected XSS + DOM XSS) and writes `reports/report.html` (open in a browser) and `reports/report.json` (raw results).
+
+**Bare domains auto-crawl**: when you give only a domain, the tool crawls up to 5 same-origin pages (links + iframes), scans each page for parameters and hidden parameters, validates reflected XSS, and aggregates everything into one structured report.
 
 Optional shortcut after `npm link`: `xss-king example.com`.
 
@@ -60,6 +63,11 @@ node src/cli.js example.com --skip-hidden --skip-scan --dom-sources browser --do
 
 # Custom wordlist / param cap
 node src/cli.js example.com -w ./my-params.txt --max-params 50
+
+# Crawl control
+node src/cli.js example.com --crawl 10     # crawl up to 10 same-origin pages
+node src/cli.js example.com --no-crawl     # disable crawling on a bare domain
+node src/cli.js example.com --hidden-pages 3   # probe hidden params on 3 pages (default: 1)
 ```
 
 ## All commands with examples

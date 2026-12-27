@@ -7,12 +7,19 @@ import { findHiddenParams } from './modules/hidden.js';
 import { scanParams } from './modules/scanner.js';
 import { scanDomXss, DOM_SOURCE_GROUPS, DOM_SINK_GROUPS } from './modules/dom.js';
 import { writeReports } from './modules/report.js';
+import { crawl } from './modules/crawler.js';
 import { normalizeUrl } from './utils/url.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function parseArgs(argv) {
-  const args = { wordlist: path.join(__dirname, '../data/params.txt'), concurrency: 10, positionals: [] };
+  const args = {
+    wordlist: path.join(__dirname, '../data/params.txt'),
+    concurrency: 10,
+    positionals: [],
+    crawlPages: undefined,
+    hiddenPages: 1,
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-u' || arg === '--url') args.url = argv[++i];
@@ -26,11 +33,27 @@ function parseArgs(argv) {
     else if (arg === '--dom-sources') args.domSources = argv[++i].split(',').map((s) => s.trim());
     else if (arg === '--dom-sinks') args.domSinks = argv[++i].split(',').map((s) => s.trim());
     else if (arg === '--skip-dom-minified') args.skipDomMinified = true;
+    else if (arg === '--crawl') {
+      const next = argv[i + 1];
+      if (next && !next.startsWith('-') && !Number.isNaN(Number(next))) {
+        args.crawlPages = Number(next);
+        i++;
+      } else {
+        args.crawlPages = 5;
+      }
+    } else if (arg === '--no-crawl') args.noCrawl = true;
+    else if (arg === '--hidden-pages') args.hiddenPages = Number(argv[++i]);
     else if (arg === '-h' || arg === '--help') args.help = true;
     else if (!arg.startsWith('-')) args.positionals.push(arg);
   }
   if (!args.url && args.positionals.length > 0) args.url = args.positionals[0];
   if (args.url) args.url = normalizeUrl(args.url);
+  if (args.url) {
+    const u = new URL(args.url);
+    const bareDomain = u.pathname === '/' && !u.search;
+    if (args.noCrawl) args.crawlPages = 0;
+    else if (args.crawlPages === undefined) args.crawlPages = bareDomain ? 5 : 0;
+  }
   if (!args.noReport && !args.help && args.url && !args.reportDir) args.reportDir = 'reports';
   return args;
 }
@@ -42,19 +65,24 @@ function usage() {
 Examples:
   node src/cli.js example.com
   node src/cli.js https://target.example/page?id=1
+  node src/cli.js example.com --crawl 10
   node src/cli.js target.example/page --skip-hidden --skip-scan
 
-Reports are written to ./reports by default (use -r <dir> to change, --no-report to disable).
+A bare domain automatically crawls up to 5 same-origin pages.
+Reports are written to ./reports by default (-r <dir> to change, --no-report to disable).
 
 Options:
   -u, --url <url>        Target URL (or pass it as a plain argument)
   -w, --wordlist <file>  Parameter wordlist (default: data/params.txt)
-  -r, --report <dir>     Write report.json and report.html into <dir> (default: reports/)
+  -r, --report <dir>     Report output dir (default: reports/)
   --no-report            Disable automatic report writing
-  --max-params <n>       Cap number of params scanned (default: 100)
+  --crawl [n]            Crawl up to n same-origin pages (default: 5; auto for bare domains)
+  --no-crawl             Disable crawling
+  --hidden-pages <n>     Pages to probe for hidden params (default: 1)
+  --max-params <n>       Cap params scanned per page (default: 100)
   --skip-hidden          Skip hidden parameter discovery
   --skip-scan            Skip reflected XSS scanning
-  --skip-dom             Skip DOM XSS (source-to-sink) analysis
+  --skip-dom             Skip DOM XSS analysis
   --dom-sources <list>   DOM source groups: ${DOM_SOURCE_GROUPS.join(',')} (default: all)
   --dom-sinks <list>     DOM sink groups: ${DOM_SINK_GROUPS.join(',')} (default: all)
   --skip-dom-minified    Skip analysis of minified scripts
@@ -63,25 +91,23 @@ Options:
 Only use against systems you are authorized to test.`);
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  if (args.help || !args.url) {
-    usage();
-    process.exit(args.help ? 0 : 1);
-  }
+function domOptions(args) {
+  return {
+    groups: args.domSources ? new Set(args.domSources) : null,
+    sinkGroups: args.domSinks ? new Set(args.domSinks) : null,
+    includeMinified: !args.skipDomMinified,
+  };
+}
 
-  console.log(`[*] Target: ${args.url}`);
-  const discovered = await discoverParams(args.url);
+async function scanPage(page, args, wordlist, hiddenBudget) {
+  console.log(`\n[*] Page: ${page.url}`);
+  const discovered = await discoverParams(page.url, page.body ? page : null);
   console.log(`[*] HTML params: ${discovered.htmlParams.join(', ') || '(none)'}`);
   console.log(`[*] JS params: ${discovered.jsParams.join(', ') || '(none)'}`);
 
   let domFindings = [];
   if (!args.skipDom) {
-    domFindings = scanDomXss(discovered.scripts, {
-      groups: args.domSources ? new Set(args.domSources) : null,
-      sinkGroups: args.domSinks ? new Set(args.domSinks) : null,
-      includeMinified: !args.skipDomMinified,
-    });
+    domFindings = scanDomXss(discovered.scripts, domOptions(args));
     for (const f of domFindings) {
       const tag = f.confidence === 'low' ? '[?] possible' : '[+]';
       console.log(`${tag} DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
@@ -93,22 +119,19 @@ async function main() {
   const known = new Set([...discovered.htmlParams, ...discovered.jsParams]);
   let allParams = [...known];
   let hiddenFindings = [];
+  let hiddenProbed = false;
 
-  if (!args.skipHidden) {
-    const wordlist = (await readFile(args.wordlist, 'utf8'))
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l && !l.startsWith('#'));
+  if (!args.skipHidden && hiddenBudget > 0) {
+    hiddenProbed = true;
     const candidates = wordlist.filter((p) => !known.has(p));
     console.log(`[*] Probing ${candidates.length} hidden parameter candidates...`);
-    const hidden = await findHiddenParams(args.url, discovered.baseline.body, candidates, {
+    hiddenFindings = await findHiddenParams(page.url, discovered.baseline.body, candidates, {
       limit: args.concurrency,
     });
-    hiddenFindings = hidden;
-    for (const h of hidden) {
+    for (const h of hiddenFindings) {
       console.log(`[+] Hidden param: ${h.param} (similarity ${h.similarity}${h.reflected ? ', reflected' : ''})`);
     }
-    allParams = [...allParams, ...hidden.map((h) => h.param)];
+    allParams = [...allParams, ...hiddenFindings.map((h) => h.param)];
   }
 
   let scanResults = [];
@@ -119,17 +142,60 @@ async function main() {
       console.log(`[*] Param list truncated to ${scanList.length} of ${allParams.length} (use --max-params to raise)`);
     }
     console.log(`[*] Scanning ${scanList.length} params for XSS...`);
-    const results = await scanParams(args.url, scanList);
-    scanResults = results;
-    for (const r of results) {
+    scanResults = await scanParams(page.url, scanList);
+    for (const r of scanResults) {
       if (r.vulnerable) {
         console.log(`[+] XSS: param="${r.param}" context=${r.context} payload=${r.payload}`);
         console.log(`    ${r.url}`);
       }
     }
-    const vulnerable = results.filter((r) => r.vulnerable);
+    const vulnerable = scanResults.filter((r) => r.vulnerable);
     console.log(`[*] Done. ${vulnerable.length} potentially vulnerable param(s) out of ${scanList.length} scanned.`);
   }
+
+  return { url: page.url, discovered, domFindings, hiddenFindings, scanResults, hiddenProbed };
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help || !args.url) {
+    usage();
+    process.exit(args.help ? 0 : 1);
+  }
+
+  console.log(`[*] Target: ${args.url}`);
+
+  let pages;
+  if (args.crawlPages > 0) {
+    console.log(`[*] Crawling up to ${args.crawlPages} same-origin page(s)...`);
+    pages = await crawl(args.url, { maxPages: args.crawlPages });
+    if (pages.length === 0) throw new Error('Crawl failed: no pages could be fetched');
+    console.log(`[*] Crawled ${pages.length} page(s): ${pages.map((p) => p.url).join(', ')}`);
+  } else {
+    pages = [{ url: args.url }];
+  }
+
+  const wordlist = args.skipHidden
+    ? []
+    : (await readFile(args.wordlist, 'utf8'))
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#'));
+
+  const pageResults = [];
+  const allDomFindings = [];
+  let hiddenBudget = args.hiddenPages;
+  for (const page of pages) {
+    const result = await scanPage(page, args, wordlist, hiddenBudget);
+    if (result.hiddenProbed) hiddenBudget--;
+    pageResults.push(result);
+    allDomFindings.push(...result.domFindings);
+  }
+
+  const allReflected = pageResults.flatMap((r) => r.scanResults);
+  const vulnerable = allReflected.filter((r) => r.vulnerable);
+  const hiddenCount = pageResults.reduce((n, r) => n + r.hiddenFindings.length, 0);
+  console.log(`\n[*] Scan complete: ${pageResults.length} page(s), ${vulnerable.length} reflected XSS, ${hiddenCount} hidden param(s), ${allDomFindings.length} DOM finding(s)`);
 
   if (args.reportDir) {
     const report = {
@@ -137,15 +203,13 @@ async function main() {
       version: '0.1.0',
       generatedAt: new Date().toISOString(),
       target: args.url,
-      params: {
-        html: discovered.htmlParams,
-        js: discovered.jsParams,
-        hidden: hiddenFindings,
+      crawl: {
+        enabled: args.crawlPages > 0,
+        maxPages: args.crawlPages,
+        pages: pageResults.map((r) => r.url),
       },
-      reflectedXss: scanResults,
-      domXss: domFindings,
       security: {
-        csp: Boolean(discovered.baseline.headers['content-security-policy']),
+        csp: Boolean(pageResults[0].discovered.baseline.headers['content-security-policy']),
       },
       domConfig: args.skipDom
         ? null
@@ -155,12 +219,23 @@ async function main() {
             includeMinified: !args.skipDomMinified,
           },
       summary: {
-        htmlParams: discovered.htmlParams.length,
-        jsParams: discovered.jsParams.length,
-        hiddenParams: hiddenFindings.length,
-        reflectedVulnerable: scanResults.filter((r) => r.vulnerable).length,
-        domFindings: domFindings.length,
+        pages: pageResults.length,
+        htmlParams: pageResults.reduce((n, r) => n + r.discovered.htmlParams.length, 0),
+        jsParams: pageResults.reduce((n, r) => n + r.discovered.jsParams.length, 0),
+        hiddenParams: hiddenCount,
+        reflectedVulnerable: vulnerable.length,
+        domFindings: allDomFindings.length,
       },
+      pages: pageResults.map((r) => ({
+        url: r.url,
+        params: {
+          html: r.discovered.htmlParams,
+          js: r.discovered.jsParams,
+          hidden: r.hiddenFindings,
+        },
+        reflectedXss: r.scanResults,
+      })),
+      domXss: allDomFindings,
     };
     const paths = await writeReports(args.reportDir, report);
     console.log(`[*] Reports written: ${paths.jsonPath}, ${paths.htmlPath}`);

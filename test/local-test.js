@@ -212,21 +212,24 @@ try {
       version: '0.1.0',
       generatedAt: new Date().toISOString(),
       target: `${base}/search?q=test`,
-      params: { html: ['q'], js: ['uid'], hidden },
-      reflectedXss: results,
+      crawl: { enabled: false, maxPages: 0, pages: [`${base}/search?q=test`] },
+      security: { csp: false },
+      domConfig: null,
+      summary: { pages: 1, htmlParams: 1, jsParams: 2, hiddenParams: hidden.length, reflectedVulnerable: 1, domFindings: domFindings.length },
+      pages: [{ url: `${base}/search?q=test`, params: { html: ['q'], js: ['uid'], hidden }, reflectedXss: results }],
       domXss: domFindings,
-      summary: { htmlParams: 1, jsParams: 2, hiddenParams: hidden.length, reflectedVulnerable: 1, domFindings: domFindings.length },
     };
     const paths = await writeReports(reportDir, report);
     const json = JSON.parse(await readFile(paths.jsonPath, 'utf8'));
     assert.equal(json.target, `${base}/search?q=test`);
     assert.equal(json.summary.reflectedVulnerable, 1);
-    assert.ok(json.params.hidden.some((h) => h.param === 'secret'));
+    assert.ok(json.pages[0].params.hidden.some((h) => h.param === 'secret'));
     const html = await readFile(paths.htmlPath, 'utf8');
     assert.ok(html.includes('XSS-King Scan Report'));
     assert.ok(html.includes('VULNERABLE'));
     assert.ok(html.includes('innerHTML'));
-    console.log('PASS reports: JSON and HTML written and valid');
+    assert.ok(html.includes('class="cards"'));
+    console.log('PASS reports: structured JSON and styled HTML written and valid');
   } finally {
     await rm(reportDir, { recursive: true, force: true });
   }

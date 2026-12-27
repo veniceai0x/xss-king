@@ -1,0 +1,237 @@
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { discoverParams } from '../src/modules/discovery.js';
+import { findHiddenParams } from '../src/modules/hidden.js';
+import { scanParams, scanParam } from '../src/modules/scanner.js';
+import { extractParamsFromJs } from '../src/core/parser.js';
+import { scanDomXss } from '../src/modules/dom.js';
+import { writeReports } from '../src/modules/report.js';
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://localhost');
+  res.setHeader('content-type', 'text/html');
+  if (u.pathname === '/app.js') {
+    res.setHeader('content-type', 'application/javascript');
+    res.end(`const uid = new URLSearchParams(location.search).get('uid');\nfetch('/api?ref=' + uid);\n`);
+    return;
+  }
+  if (u.pathname === '/dom.js') {
+    res.setHeader('content-type', 'application/javascript');
+    res.end(`document.write(location.search);\ndocument.write('hello');\n`);
+    return;
+  }
+  if (u.pathname === '/dom') {
+    res.end(`<html><body><div id="x"></div><div id="y"></div><input id="inputBox">
+<script>
+var hash = location.hash;
+var copy = hash;
+var out = document.getElementById('x');
+out.innerHTML = copy;
+var name = 'bob';
+document.getElementById('y').innerHTML = name;
+function reflectInput() {
+  const val = document.getElementById("inputBox").value;
+  document.getElementById("x").innerHTML = "You entered: " + val;
+}
+</script>
+<script src="/dom.js"></script>
+</body></html>`);
+    return;
+  }
+  if (u.pathname === '/search') {
+    const q = u.searchParams.get('q') || '';
+    res.end(`<html><body><h1>Results for ${q}</h1><form><input name="q"></form><script src="/app.js"></script></body></html>`);
+    return;
+  }
+  if (u.pathname === '/safe') {
+    const name = (u.searchParams.get('name') || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    res.end(`<html><body><p>Hello ${name}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/dommore') {
+    res.end(`<html><body><div id="x"></div><div id="y"></div><div id="z"></div><div id="w"></div><div id="v"></div>
+<script>
+var ua = navigator.userAgent;
+document.getElementById('x').innerHTML = \`<b>\${ua}</b>\`;
+let t = document.title;
+document.getElementById('y').innerHTML = \`<i>\${t}</i>\`;
+window.addEventListener('message', function(e) {
+  document.getElementById('z').innerHTML = e.data;
+});
+var h = location.hash;
+var combined = h + 'suffix';
+document.getElementById('w').innerHTML = combined;
+var cb = location.hash;
+document.getElementById('v').setAttribute('onmouseover', cb);
+eval(window.name);
+</script>
+</body></html>`);
+    return;
+  }
+  if (u.pathname === '/domadv') {
+    res.end(`<html><body><div id="x"></div><div id="y"></div>
+<script>
+function getQ() {
+  const p = new URLSearchParams(window.location.search);
+  return p.get('q');
+}
+function refresh() {
+  const qValue = getQ();
+  document.getElementById('x').innerHTML = \`<code style="color: #f39c12;">\${qValue}</code>\`;
+}
+var stored = sessionStorage.getItem('k');
+document.getElementById('y').innerHTML = \`<code>\${stored}</code>\`;
+</script>
+</body></html>`);
+    return;
+  }
+  if (u.pathname === '/jsonstring') {
+    const q = (u.searchParams.get('q') || '').replace(/</g, '\\u003c').replace(/"/g, '\\"');
+    res.end(`<html><body><script>var data = "{\\"q\\":\\"${q}\\"}";</script></body></html>`);
+    return;
+  }
+  if (u.pathname === '/scriptstring') {
+    const c = u.searchParams.get('c') || '';
+    res.end(`<html><body><script>var company = '${c}';</script></body></html>`);
+    return;
+  }
+  if (u.pathname === '/panel') {
+    const secret = u.searchParams.get('secret');
+    res.end(`<html><body><h1>Panel</h1>${secret ? `<p>Secret area: ${secret}</p>` : ''}</body></html>`);
+    return;
+  }
+  res.statusCode = 404;
+  res.end('<html><body>not found</body></html>');
+});
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const port = server.address().port;
+const base = `http://127.0.0.1:${port}`;
+
+try {
+  const discovered = await discoverParams(`${base}/search?q=test`);
+  assert.ok(discovered.htmlParams.includes('q'), 'HTML param q should be discovered');
+  assert.ok(discovered.jsParams.includes('uid'), 'JS param uid should be discovered');
+  assert.ok(discovered.jsParams.includes('ref'), 'JS param ref should be discovered');
+  console.log('PASS discovery: html =', discovered.htmlParams, 'js =', discovered.jsParams);
+
+  const hidden = await findHiddenParams(`${base}/panel`, (await discoverParams(`${base}/panel`)).baseline.body, ['secret', 'id', 'q']);
+  assert.ok(hidden.some((h) => h.param === 'secret'), 'hidden param secret should be detected');
+  assert.ok(!hidden.some((h) => h.param === 'id'), 'param id should not be flagged');
+  console.log('PASS hidden params:', hidden);
+
+  const results = await scanParams(`${base}/search`, ['q']);
+  const q = results.find((r) => r.param === 'q');
+  assert.ok(q && q.vulnerable, 'q should be flagged vulnerable');
+  assert.equal(q.context, 'html');
+  console.log('PASS scanner: q vulnerable via', q.payload);
+
+  const safeResults = await scanParams(`${base}/safe`, ['name']);
+  const name = safeResults.find((r) => r.param === 'name');
+  assert.ok(name && !name.vulnerable, 'name should not be vulnerable (escaped)');
+  console.log('PASS scanner: escaped param name not flagged');
+
+  const domDiscovered = await discoverParams(`${base}/dom`);
+  const domFindings = scanDomXss(domDiscovered.scripts);
+  assert.ok(
+    domFindings.some((f) => f.sink === 'innerHTML' && f.variable === 'copy'),
+    'copy-propagated taint into innerHTML should be flagged'
+  );
+  assert.ok(
+    domFindings.some((f) => f.sink === 'document.write' && f.source.includes('location.search')),
+    'direct location.search into document.write should be flagged'
+  );
+  assert.ok(
+    !domFindings.some((f) => f.variable === 'name'),
+    'safe variable name should not be flagged'
+  );
+  assert.ok(
+    !domFindings.some((f) => f.snippet.includes("'hello'")),
+    'static document.write should not be flagged'
+  );
+  assert.ok(
+    domFindings.some((f) => f.sink === 'innerHTML' && f.variable === 'val' && f.source.includes('inputBox')),
+    'DOM element value source flowing into innerHTML should be flagged'
+  );
+  console.log('PASS dom xss:', domFindings.map((f) => `${f.sink}<-${f.source}`).join(', '));
+
+  const jsonStringResult = await scanParam(`${base}/jsonstring`, 'q');
+  assert.ok(jsonStringResult && !jsonStringResult.vulnerable, 'escaped JSON string reflection must not be flagged');
+  console.log('PASS scanner: escaped JSON-in-script reflection not flagged');
+
+  const scriptStringResult = await scanParam(`${base}/scriptstring`, 'c');
+  assert.ok(scriptStringResult && scriptStringResult.vulnerable, 'raw single-quote string reflection should be flagged');
+  assert.ok(scriptStringResult.context.startsWith('script-string'), 'context should be script-string');
+  console.log('PASS scanner: script-string reflection flagged via', scriptStringResult.payload);
+
+  const junkParams = extractParamsFromJs('a?b=c; fetch("?e.name=1"); get("/api?ref=1"); x = y.get("uid");');
+  assert.ok(!junkParams.some((p) => p.includes('.')), 'no dotted junk params');
+  assert.ok(!junkParams.includes('b'), 'single-char URL param rejected');
+  assert.ok(junkParams.includes('ref'), 'real URL param extracted');
+  console.log('PASS parser: junk param filtering', junkParams);
+
+  const advDiscovered = await discoverParams(`${base}/domadv`);
+  const advFindings = scanDomXss(advDiscovered.scripts);
+  assert.ok(
+    advFindings.some((f) => f.variable === 'qValue'),
+    'function-return taint into template-literal innerHTML should be flagged'
+  );
+  assert.ok(
+    advFindings.some((f) => f.variable === 'stored' && f.source.includes('sessionStorage')),
+    'sessionStorage source into template-literal innerHTML should be flagged'
+  );
+  console.log('PASS dom advanced:', advFindings.map((f) => `${f.variable || f.source}<-${f.sink}`).join(', '));
+
+  const moreDiscovered = await discoverParams(`${base}/dommore`);
+  const moreFindings = scanDomXss(moreDiscovered.scripts);
+  assert.ok(moreFindings.some((f) => f.variable === 'ua' && f.source.includes('userAgent')), 'navigator.userAgent source');
+  assert.ok(moreFindings.some((f) => f.variable === 't' && f.source.includes('document.title')), 'document.title source');
+  assert.ok(moreFindings.some((f) => f.variable === 'e' && f.source.includes('postMessage')), 'postMessage source');
+  assert.ok(moreFindings.some((f) => f.variable === 'combined'), 'expression-level taint propagation');
+  assert.ok(moreFindings.some((f) => f.sink === 'setAttribute' && f.variable === 'cb'), 'setAttribute event handler sink');
+  assert.ok(moreFindings.some((f) => f.sink === 'eval' && f.source.includes('window.name')), 'window.name to eval sink');
+  console.log('PASS dom extended:', moreFindings.map((f) => `${f.sink}<-${f.variable || f.source}`).join(', '));
+
+  const filtered = scanDomXss(moreDiscovered.scripts, { groups: new Set(['url']), sinkGroups: new Set(['html']) });
+  assert.ok(!filtered.some((f) => f.variable === 'ua'), 'source group filter should exclude navigator sources');
+  assert.ok(!filtered.some((f) => f.sink === 'eval'), 'sink group filter should exclude eval');
+  assert.ok(filtered.some((f) => f.variable === 'combined'), 'url group + html sinks should still match');
+  console.log('PASS dom filters: source and sink group selection');
+
+  const minifiedFindings = scanDomXss([{ url: 'http://x/min.js', code: 'var h=location.hash;document.getElementById("x").innerHTML=h;' + 'a'.repeat(1000) }]);
+  assert.ok(minifiedFindings.every((f) => f.confidence === 'low'), 'minified script findings should be low confidence');
+  console.log('PASS dom: minified findings marked low confidence');
+
+  const reportDir = await mkdtemp(path.join(tmpdir(), 'xss-king-report-'));
+  try {
+    const report = {
+      tool: 'xss-king',
+      version: '0.1.0',
+      generatedAt: new Date().toISOString(),
+      target: `${base}/search?q=test`,
+      params: { html: ['q'], js: ['uid'], hidden },
+      reflectedXss: results,
+      domXss: domFindings,
+      summary: { htmlParams: 1, jsParams: 2, hiddenParams: hidden.length, reflectedVulnerable: 1, domFindings: domFindings.length },
+    };
+    const paths = await writeReports(reportDir, report);
+    const json = JSON.parse(await readFile(paths.jsonPath, 'utf8'));
+    assert.equal(json.target, `${base}/search?q=test`);
+    assert.equal(json.summary.reflectedVulnerable, 1);
+    assert.ok(json.params.hidden.some((h) => h.param === 'secret'));
+    const html = await readFile(paths.htmlPath, 'utf8');
+    assert.ok(html.includes('XSS-King Scan Report'));
+    assert.ok(html.includes('VULNERABLE'));
+    assert.ok(html.includes('innerHTML'));
+    console.log('PASS reports: JSON and HTML written and valid');
+  } finally {
+    await rm(reportDir, { recursive: true, force: true });
+  }
+
+  console.log('\nAll tests passed.');
+} finally {
+  server.close();
+}

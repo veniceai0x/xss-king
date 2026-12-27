@@ -4,17 +4,51 @@ Advanced XSS scanning tool with automatic parameter discovery, hidden parameter 
 
 ## Features
 
-- **Automatic parameter discovery** — wordlist-based fuzzing plus JavaScript source analysis to extract parameter names
-- **Hidden parameter detection** — response diffing to find parameters the application reacts to even when not linked
-- **Context-aware XSS engine** — HTML/JS parsing to detect injection context (HTML body, attribute, script, etc.) and craft matching payloads
-- **Reflected & DOM XSS scanning**
+- **Automatic parameter discovery** — extracts parameters from HTML forms/links and from JavaScript sources (`req.query`, `URLSearchParams.get()`, `$_GET`, etc.)
+- **Hidden parameter detection** — wordlist-based probing with response diffing to find parameters the application reacts to even when not linked
+- **Context-aware XSS engine** — detects injection context (HTML body, attribute, tag, script) and crafts matching payloads
+- **Reflected XSS scanning** with evidence URLs
 
 ## Usage
 
 ```bash
-npm install
 node src/cli.js -u "https://target.example/page?id=1"
 ```
+
+Options:
+
+```
+-u, --url <url>        Target URL (required)
+-w, --wordlist <file>  Parameter wordlist (default: data/params.txt)
+--skip-hidden          Skip hidden parameter discovery
+--skip-scan            Skip XSS scanning
+```
+
+## Project structure
+
+```
+src/
+  cli.js               Entry point / orchestration
+  core/
+    requester.js       HTTP client + concurrency helper
+    parser.js          HTML/JS parameter & script extraction
+    context.js         Injection context detection
+    generator.js       Context-aware payloads
+  modules/
+    discovery.js       Parameter discovery from HTML + JS
+    hidden.js          Hidden parameter detection via response diffing
+    scanner.js         XSS scanning per parameter
+data/params.txt        Default parameter wordlist
+test/local-test.js     End-to-end test against a local server
+```
+
+## Test
+
+```bash
+node test/local-test.js
+```
+
+The test spins up a loopback-only server and verifies discovery, hidden parameter detection, and XSS scanning.
 
 ## Disclaimer
 

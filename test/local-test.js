@@ -23,7 +23,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (u.pathname === '/dom') {
-    res.end(`<html><body><div id="x"></div><div id="y"></div>
+    res.end(`<html><body><div id="x"></div><div id="y"></div><input id="inputBox">
 <script>
 var hash = location.hash;
 var copy = hash;
@@ -31,6 +31,10 @@ var out = document.getElementById('x');
 out.innerHTML = copy;
 var name = 'bob';
 document.getElementById('y').innerHTML = name;
+function reflectInput() {
+  const val = document.getElementById("inputBox").value;
+  document.getElementById("x").innerHTML = "You entered: " + val;
+}
 </script>
 <script src="/dom.js"></script>
 </body></html>`);
@@ -99,6 +103,10 @@ try {
   assert.ok(
     !domFindings.some((f) => f.snippet.includes("'hello'")),
     'static document.write should not be flagged'
+  );
+  assert.ok(
+    domFindings.some((f) => f.sink === 'innerHTML' && f.variable === 'val' && f.source.includes('inputBox')),
+    'DOM element value source flowing into innerHTML should be flagged'
   );
   console.log('PASS dom xss:', domFindings.map((f) => `${f.sink}<-${f.source}`).join(', '));
 

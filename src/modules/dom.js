@@ -33,6 +33,10 @@ function findTaintedVars(js) {
   for (const m of js.matchAll(chainRe)) {
     tainted.set(m[1], 'URLSearchParams.get()');
   }
+  const domValueRe = /([A-Za-z_$][\w$]*)\s*=\s*(document\.(?:getElementById|querySelector)\([^)]*\)\.value|event\.(?:target|currentTarget)\.value)/g;
+  for (const m of js.matchAll(domValueRe)) {
+    tainted.set(m[1], m[2]);
+  }
   let changed = true;
   let rounds = 0;
   while (changed && rounds < 5) {

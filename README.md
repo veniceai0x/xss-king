@@ -8,7 +8,7 @@ Advanced XSS scanning tool with automatic parameter discovery, hidden parameter 
 - **Hidden parameter detection** — wordlist-based probing with response diffing to find parameters the application reacts to even when not linked
 - **Context-aware XSS engine** — detects injection context (HTML body, attribute, tag, script code, script string literals) and crafts payloads that can actually execute in that context (script breakout, quote breakout)
 - **Reflected XSS scanning** with evidence URLs and escape-aware verification (escaped/unicode-escaped reflections are not false positives)
-- **DOM XSS scanning** — static source-to-sink analysis of inline and external JavaScript. Sources: `location.*`, `document.referrer/URL/documentURI`, `URLSearchParams.get()`, DOM element values, `localStorage`/`sessionStorage`, function return values (with copy propagation). Sinks: `innerHTML`/`outerHTML` (incl. template literals), `document.write`, `insertAdjacentHTML`, `eval`, jQuery `.html()`. Findings in minified scripts are marked low confidence
+- **DOM XSS scanning** — static source-to-sink analysis of inline and external JavaScript with configurable source/sink groups. Sources: `location.*` + `URLSearchParams` (`url`), `document.referrer/URL/documentURI/title/cookie`, `navigator.userAgent/appVersion/platform/language`, `window.name` (`browser`), `localStorage`/`sessionStorage` (`storage`), DOM element `.value` (`element`), function return values (`function`), `postMessage` events (`postmessage`), with expression-level taint propagation. Sinks: `innerHTML`/`outerHTML`/`insertAdjacentHTML` (`html`), `document.write` (`write`), `eval`/`new Function`/string `setTimeout` (`code`), event-handler `setAttribute` (`attribute`), `location` assignment/`window.open`/`srcdoc` (`navigation`), jQuery `.html()`/`.append()`/`.prepend()` (`jquery`). Findings in minified scripts are marked low confidence
 - **Scan reports** — `-r <dir>` writes `report.json` (full results) and `report.html` (standalone styled report), including Content-Security-Policy presence
 
 ## Usage
@@ -26,6 +26,9 @@ Options:
 --skip-hidden          Skip hidden parameter discovery
 --skip-scan            Skip reflected XSS scanning
 --skip-dom             Skip DOM XSS (source-to-sink) analysis
+--dom-sources <list>   DOM source groups: url,browser,storage,element,function,postmessage (default: all)
+--dom-sinks <list>     DOM sink groups: html,write,code,attribute,navigation,jquery (default: all)
+--skip-dom-minified    Skip analysis of minified scripts
 --max-params <n>       Cap number of params scanned (default: 100)
 ```
 

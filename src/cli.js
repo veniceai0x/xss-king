@@ -5,7 +5,7 @@ import path from 'node:path';
 import { discoverParams } from './modules/discovery.js';
 import { findHiddenParams } from './modules/hidden.js';
 import { scanParams } from './modules/scanner.js';
-import { scanDomXss } from './modules/dom.js';
+import { scanDomXss, DOM_SOURCE_GROUPS, DOM_SINK_GROUPS } from './modules/dom.js';
 import { writeReports } from './modules/report.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +21,9 @@ function parseArgs(argv) {
     else if (arg === '--skip-hidden') args.skipHidden = true;
     else if (arg === '--skip-scan') args.skipScan = true;
     else if (arg === '--skip-dom') args.skipDom = true;
+    else if (arg === '--dom-sources') args.domSources = argv[++i].split(',').map((s) => s.trim());
+    else if (arg === '--dom-sinks') args.domSinks = argv[++i].split(',').map((s) => s.trim());
+    else if (arg === '--skip-dom-minified') args.skipDomMinified = true;
     else if (arg === '-h' || arg === '--help') args.help = true;
   }
   return args;
@@ -37,6 +40,9 @@ Options:
   --skip-hidden          Skip hidden parameter discovery
   --skip-scan            Skip reflected XSS scanning
   --skip-dom             Skip DOM XSS (source-to-sink) analysis
+  --dom-sources <list>   DOM source groups: ${DOM_SOURCE_GROUPS.join(',')} (default: all)
+  --dom-sinks <list>     DOM sink groups: ${DOM_SINK_GROUPS.join(',')} (default: all)
+  --skip-dom-minified    Skip analysis of minified scripts
   -h, --help             Show this help
 
 Only use against systems you are authorized to test.`);
@@ -56,7 +62,11 @@ async function main() {
 
   let domFindings = [];
   if (!args.skipDom) {
-    domFindings = scanDomXss(discovered.scripts);
+    domFindings = scanDomXss(discovered.scripts, {
+      groups: args.domSources ? new Set(args.domSources) : null,
+      sinkGroups: args.domSinks ? new Set(args.domSinks) : null,
+      includeMinified: !args.skipDomMinified,
+    });
     for (const f of domFindings) {
       const tag = f.confidence === 'low' ? '[?] possible' : '[+]';
       console.log(`${tag} DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
@@ -122,6 +132,13 @@ async function main() {
       security: {
         csp: Boolean(discovered.baseline.headers['content-security-policy']),
       },
+      domConfig: args.skipDom
+        ? null
+        : {
+            sources: args.domSources || DOM_SOURCE_GROUPS,
+            sinks: args.domSinks || DOM_SINK_GROUPS,
+            includeMinified: !args.skipDomMinified,
+          },
       summary: {
         htmlParams: discovered.htmlParams.length,
         jsParams: discovered.jsParams.length,

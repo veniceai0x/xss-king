@@ -51,6 +51,26 @@ function reflectInput() {
     res.end(`<html><body><p>Hello ${name}</p></body></html>`);
     return;
   }
+  if (u.pathname === '/dommore') {
+    res.end(`<html><body><div id="x"></div><div id="y"></div><div id="z"></div><div id="w"></div><div id="v"></div>
+<script>
+var ua = navigator.userAgent;
+document.getElementById('x').innerHTML = \`<b>\${ua}</b>\`;
+let t = document.title;
+document.getElementById('y').innerHTML = \`<i>\${t}</i>\`;
+window.addEventListener('message', function(e) {
+  document.getElementById('z').innerHTML = e.data;
+});
+var h = location.hash;
+var combined = h + 'suffix';
+document.getElementById('w').innerHTML = combined;
+var cb = location.hash;
+document.getElementById('v').setAttribute('onmouseover', cb);
+eval(window.name);
+</script>
+</body></html>`);
+    return;
+  }
   if (u.pathname === '/domadv') {
     res.end(`<html><body><div id="x"></div><div id="y"></div>
 <script>
@@ -164,6 +184,22 @@ try {
     'sessionStorage source into template-literal innerHTML should be flagged'
   );
   console.log('PASS dom advanced:', advFindings.map((f) => `${f.variable || f.source}<-${f.sink}`).join(', '));
+
+  const moreDiscovered = await discoverParams(`${base}/dommore`);
+  const moreFindings = scanDomXss(moreDiscovered.scripts);
+  assert.ok(moreFindings.some((f) => f.variable === 'ua' && f.source.includes('userAgent')), 'navigator.userAgent source');
+  assert.ok(moreFindings.some((f) => f.variable === 't' && f.source.includes('document.title')), 'document.title source');
+  assert.ok(moreFindings.some((f) => f.variable === 'e' && f.source.includes('postMessage')), 'postMessage source');
+  assert.ok(moreFindings.some((f) => f.variable === 'combined'), 'expression-level taint propagation');
+  assert.ok(moreFindings.some((f) => f.sink === 'setAttribute' && f.variable === 'cb'), 'setAttribute event handler sink');
+  assert.ok(moreFindings.some((f) => f.sink === 'eval' && f.source.includes('window.name')), 'window.name to eval sink');
+  console.log('PASS dom extended:', moreFindings.map((f) => `${f.sink}<-${f.variable || f.source}`).join(', '));
+
+  const filtered = scanDomXss(moreDiscovered.scripts, { groups: new Set(['url']), sinkGroups: new Set(['html']) });
+  assert.ok(!filtered.some((f) => f.variable === 'ua'), 'source group filter should exclude navigator sources');
+  assert.ok(!filtered.some((f) => f.sink === 'eval'), 'sink group filter should exclude eval');
+  assert.ok(filtered.some((f) => f.variable === 'combined'), 'url group + html sinks should still match');
+  console.log('PASS dom filters: source and sink group selection');
 
   const minifiedFindings = scanDomXss([{ url: 'http://x/min.js', code: 'var h=location.hash;document.getElementById("x").innerHTML=h;' + 'a'.repeat(1000) }]);
   assert.ok(minifiedFindings.every((f) => f.confidence === 'low'), 'minified script findings should be low confidence');

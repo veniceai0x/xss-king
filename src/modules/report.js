@@ -25,7 +25,7 @@ function renderHtml(report) {
       <td><code>${esc(r.param)}</code></td>
       <td>${badge(r.context, r.context.startsWith('script') ? 'warn' : 'info')}</td>
       <td><code>${esc(r.payload)}</code></td>
-      <td>${r.vulnerable ? badge('VULNERABLE', 'danger') : badge('not vulnerable', 'ok')}</td>
+      <td>${r.verified === true ? badge('VERIFIED', 'danger') : r.vulnerable ? badge('VULNERABLE', 'warn') : badge('not vulnerable', 'ok')}</td>
       <td>${r.vulnerable ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">evidence</a>` : '-'}</td>
     </tr>`)
   ).join('\n') || '<tr><td colspan="6" class="empty">No reflected parameters scanned</td></tr>';
@@ -107,6 +107,7 @@ footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid #1e293b;color:#64
     ${card('JS params', s.jsParams)}
     ${card('Hidden params', s.hiddenParams)}
     ${card('Reflected XSS', s.reflectedVulnerable, s.reflectedVulnerable ? 'danger' : 'ok')}
+    ${card('Browser verified', s.verifiedXss || 0, s.verifiedXss ? 'danger' : 'ok')}
     ${card('DOM findings', s.domFindings, s.domFindings ? 'danger' : 'ok')}
   </div>
 

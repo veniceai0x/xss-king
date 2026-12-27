@@ -169,6 +169,26 @@ node src/cli.js -u "https://target.example/search?q=x" --skip-hidden --skip-dom 
 
 Contexts reported for reflected XSS: `html`, `attribute`, `tag`, `script` (code), `script-string:single|double|backtick`.
 
+## Browser mode (optional)
+
+For JavaScript-rendered crawling and live verification that payloads actually execute, install Playwright (optional dependency):
+
+```bash
+npm install
+npx playwright install chromium
+```
+
+```bash
+node src/cli.js example.com --browser              # JS-rendered crawl + rendered-DOM discovery + live verification
+node src/cli.js example.com/page --browser         # render a single page and verify findings
+```
+
+- Crawling follows links and iframes added by JavaScript, not just static HTML
+- Parameter discovery runs on the rendered DOM
+- Every reflected XSS finding is loaded in a real browser — `VERIFIED` in the report means the payload executed (alert dialog detected)
+- If your network uses a TLS-intercepting proxy, set `XSS_KING_BROWSER_IGNORE_CERT=1`
+- The core tool works without Playwright; browser mode prints install instructions if it's missing
+
 ## Project structure
 
 ```
@@ -182,31 +202,14 @@ src/
   modules/
     discovery.js       Parameter discovery from HTML + JS; retains script code
     hidden.js          Hidden parameter detection via response diffing
-    scanner.js         Reflected XSS scanning per parameter
+    scanner.js         Reflected + POST form XSS scanning per parameter
     dom.js             DOM XSS static source-to-sink analysis
+    crawler.js         Same-origin crawler (links + iframes)
+    browser.js         Optional Playwright browser mode (render, crawl, verify)
+    local-proxy.js     Loopback proxy for authenticated upstream proxies
     report.js          JSON + HTML report generation
 data/params.txt        Default parameter wordlist (153 entries)
-test/local-test.js     End-to-end test against a local server
-```
-
-## Project structure
-
-```
-src/
-  cli.js               Entry point / orchestration
-  core/
-    requester.js       HTTP client + concurrency helper
-    parser.js          HTML/JS parameter & script extraction
-    context.js         Injection context detection
-    generator.js       Context-aware payloads
-  modules/
-    discovery.js       Parameter discovery from HTML + JS; retains script code
-    hidden.js          Hidden parameter detection via response diffing
-    scanner.js         Reflected XSS scanning per parameter
-    dom.js             DOM XSS static source-to-sink analysis
-    report.js          JSON + HTML report generation
-data/params.txt        Default parameter wordlist
-test/local-test.js     End-to-end test against a local server
+test/                  Module, CLI flag, and browser test suites
 ```
 
 ## Test
@@ -214,9 +217,10 @@ test/local-test.js     End-to-end test against a local server
 ```bash
 node test/local-test.js    # 14 module test groups
 node test/flags-test.js    # 25 CLI flag checks against a live local server
+node test/browser-test.js  # 5 browser tests (skips if Playwright/browser unavailable)
 ```
 
-The test spins up a loopback-only server and runs 13 test groups: discovery, hidden parameter detection, reflected XSS (vulnerable + escaped + JSON-in-script rejection), DOM XSS (taint, copy/expression propagation, function returns, storage, element values, postMessage, new sources/sinks, group filters), minified confidence, and report validity.
+All tests spin up loopback-only servers. `local-test.js` covers 14 module test groups (discovery, hidden params, reflected XSS incl. JSON-in-script rejection, DOM XSS taint/propagation/multi-step flows, reports); `flags-test.js` runs 25 CLI flag checks against a live server; `browser-test.js` covers JS rendering, JS-rendered crawling, and live browser verification (skips if Playwright is unavailable).
 
 ## Disclaimer
 

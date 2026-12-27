@@ -1,0 +1,91 @@
+import { extractTargets } from './crawler.js';
+
+let playwrightPromise = null;
+
+async function getPlaywright() {
+  if (!playwrightPromise) {
+    playwrightPromise = import('playwright').catch(() => {
+      throw new Error('Browser mode requires Playwright: npm install playwright && npx playwright install chromium');
+    });
+  }
+  return playwrightPromise;
+}
+
+export async function launchBrowser() {
+  const { chromium } = await getPlaywright();
+  const proxyEnv = process.env.HTTPS_PROXY || process.env.HTTP_PROXY;
+  let proxy = null;
+  let localProxy = null;
+  if (proxyEnv) {
+    const u = new URL(proxyEnv);
+    if (u.username || u.password) {
+      const { startLocalProxy } = await import('./local-proxy.js');
+      localProxy = await startLocalProxy(proxyEnv);
+      proxy = { server: `http://127.0.0.1:${localProxy.port}` };
+    } else {
+      proxy = { server: `${u.protocol}//${u.host}` };
+    }
+  }
+  const ignoreCertErrors = process.env.XSS_KING_BROWSER_IGNORE_CERT === '1';
+  const browser = await chromium.launch({
+    headless: true,
+    args: ['--no-sandbox', ...(ignoreCertErrors ? ['--ignore-certificate-errors'] : [])],
+    ...(proxy ? { proxy } : {}),
+  });
+  return {
+    browser,
+    close: async () => {
+      await browser.close();
+      if (localProxy) localProxy.close();
+    },
+  };
+}
+
+export async function renderPage(browser, url, { timeout = 15000 } = {}) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    await page.waitForTimeout(500);
+    return { html: await page.content(), url: page.url() };
+  } catch {
+    return null;
+  } finally {
+    await page.close();
+  }
+}
+
+export async function verifyXss(browser, url, { timeout = 15000 } = {}) {
+  const page = await browser.newPage();
+  let fired = false;
+  page.on('dialog', async (dialog) => {
+    fired = true;
+    await dialog.dismiss();
+  });
+  try {
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    await page.waitForTimeout(800);
+  } catch {}
+  await page.close();
+  return fired;
+}
+
+export async function crawlRendered(browser, seedUrl, { maxPages = 5 } = {}) {
+  seedUrl = new URL(seedUrl).toString();
+  const origin = new URL(seedUrl).origin;
+  const seen = new Set([seedUrl]);
+  const queue = [seedUrl];
+  const pages = [];
+  while (queue.length > 0 && pages.length < maxPages) {
+    const url = queue.shift();
+    const rendered = await renderPage(browser, url);
+    if (!rendered) continue;
+    pages.push({ url, ok: true, status: 200, headers: { 'content-type': 'text/html' }, body: rendered.html });
+    for (const link of extractTargets(rendered.html, url)) {
+      const u = new URL(link);
+      if (u.origin !== origin || seen.has(link)) continue;
+      seen.add(link);
+      if (pages.length + queue.length < maxPages) queue.push(link);
+    }
+  }
+  return pages;
+}

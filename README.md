@@ -23,12 +23,44 @@ node src/cli.js --help
 
 ## Quick start
 
+Just give it a URL or domain — everything runs automatically and reports are saved:
+
 ```bash
-# Full scan (discovery + hidden params + reflected XSS + DOM XSS) with reports
-node src/cli.js -u "https://target.example/page?id=1" -r ./reports
+node src/cli.js example.com
+node src/cli.js https://target.example/page?id=1
 ```
 
-Open `./reports/report.html` in a browser for a styled report; `report.json` has the raw results.
+This runs the full pipeline (parameter discovery + hidden parameters + reflected XSS + DOM XSS) and writes `reports/report.html` (open in a browser) and `reports/report.json` (raw results).
+
+Optional shortcut after `npm link`: `xss-king example.com`.
+
+### Everything in one command reference
+
+```bash
+# Full automated scan with reports (default)
+node src/cli.js <url-or-domain>
+
+# Same, explicitly
+node src/cli.js -u "https://target.example/page?id=1" -r ./reports
+
+# No report files
+node src/cli.js example.com --no-report
+
+# Recon only: params + hidden params, no active payload scanning
+node src/cli.js example.com --skip-scan --skip-dom
+
+# Reflected XSS only
+node src/cli.js example.com --skip-hidden --skip-dom
+
+# DOM XSS only — fast
+node src/cli.js example.com --skip-hidden --skip-scan
+
+# DOM with custom source/sink groups
+node src/cli.js example.com --skip-hidden --skip-scan --dom-sources browser --dom-sinks code
+
+# Custom wordlist / param cap
+node src/cli.js example.com -w ./my-params.txt --max-params 50
+```
 
 ## All commands with examples
 
@@ -161,7 +193,8 @@ test/local-test.js     End-to-end test against a local server
 ## Test
 
 ```bash
-node test/local-test.js
+node test/local-test.js    # 13 module test groups
+node test/flags-test.js    # 17 CLI flag checks against a live local server
 ```
 
 The test spins up a loopback-only server and runs 13 test groups: discovery, hidden parameter detection, reflected XSS (vulnerable + escaped + JSON-in-script rejection), DOM XSS (taint, copy/expression propagation, function returns, storage, element values, postMessage, new sources/sinks, group filters), minified confidence, and report validity.

@@ -7,16 +7,18 @@ import { findHiddenParams } from './modules/hidden.js';
 import { scanParams } from './modules/scanner.js';
 import { scanDomXss, DOM_SOURCE_GROUPS, DOM_SINK_GROUPS } from './modules/dom.js';
 import { writeReports } from './modules/report.js';
+import { normalizeUrl } from './utils/url.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function parseArgs(argv) {
-  const args = { wordlist: path.join(__dirname, '../data/params.txt'), concurrency: 10 };
+  const args = { wordlist: path.join(__dirname, '../data/params.txt'), concurrency: 10, positionals: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-u' || arg === '--url') args.url = argv[++i];
     else if (arg === '-w' || arg === '--wordlist') args.wordlist = argv[++i];
     else if (arg === '-r' || arg === '--report') args.reportDir = argv[++i];
+    else if (arg === '--no-report') args.noReport = true;
     else if (arg === '--max-params') args.maxParams = Number(argv[++i]);
     else if (arg === '--skip-hidden') args.skipHidden = true;
     else if (arg === '--skip-scan') args.skipScan = true;
@@ -25,17 +27,30 @@ function parseArgs(argv) {
     else if (arg === '--dom-sinks') args.domSinks = argv[++i].split(',').map((s) => s.trim());
     else if (arg === '--skip-dom-minified') args.skipDomMinified = true;
     else if (arg === '-h' || arg === '--help') args.help = true;
+    else if (!arg.startsWith('-')) args.positionals.push(arg);
   }
+  if (!args.url && args.positionals.length > 0) args.url = args.positionals[0];
+  if (args.url) args.url = normalizeUrl(args.url);
+  if (!args.noReport && !args.help && args.url && !args.reportDir) args.reportDir = 'reports';
   return args;
 }
 
 function usage() {
-  console.log(`Usage: xss-king -u <url> [options]
+  console.log(`Usage: node src/cli.js <url-or-domain> [options]
+       node src/cli.js -u <url> [options]
+
+Examples:
+  node src/cli.js example.com
+  node src/cli.js https://target.example/page?id=1
+  node src/cli.js target.example/page --skip-hidden --skip-scan
+
+Reports are written to ./reports by default (use -r <dir> to change, --no-report to disable).
 
 Options:
-  -u, --url <url>        Target URL (required)
+  -u, --url <url>        Target URL (or pass it as a plain argument)
   -w, --wordlist <file>  Parameter wordlist (default: data/params.txt)
-  -r, --report <dir>     Write report.json and report.html into <dir>
+  -r, --report <dir>     Write report.json and report.html into <dir> (default: reports/)
+  --no-report            Disable automatic report writing
   --max-params <n>       Cap number of params scanned (default: 100)
   --skip-hidden          Skip hidden parameter discovery
   --skip-scan            Skip reflected XSS scanning

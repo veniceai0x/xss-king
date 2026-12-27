@@ -1,0 +1,195 @@
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { normalizeUrl } from '../src/utils/url.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.join(__dirname, '..');
+const cli = path.join(repoRoot, 'src/cli.js');
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://localhost');
+  res.setHeader('content-type', 'text/html');
+  if (u.pathname === '/min.js') {
+    res.setHeader('content-type', 'application/javascript');
+    res.end(`var h=location.hash;document.getElementById('m').innerHTML=h;` + 'a'.repeat(2000));
+    return;
+  }
+  if (u.pathname === '/full') {
+    const q = u.searchParams.get('q') || '';
+    res.end(`<html><body><h1>Hey ${q}</h1><form><input name="q"></form><div id="x"></div><div id="m"></div>
+<script>var h = location.hash; document.getElementById('x').innerHTML = h;</script>
+<script src="/min.js"></script></body></html>`);
+    return;
+  }
+  res.statusCode = 404;
+  res.end('nf');
+});
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const port = server.address().port;
+const target = `http://127.0.0.1:${port}/full`;
+
+const workDir = await mkdtemp(path.join(tmpdir(), 'xss-king-flags-'));
+await writeFile(path.join(workDir, 'tiny.txt'), 'alpha\nbeta\n');
+
+function run(args) {
+  return new Promise((resolve) => {
+    const child = spawn('node', [cli, ...args], { cwd: workDir });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+let passed = 0;
+function check(name, fn) {
+  fn();
+  passed++;
+  console.log(`PASS ${name}`);
+}
+
+try {
+  assert.equal(normalizeUrl('example.com'), 'https://example.com');
+  assert.equal(normalizeUrl('example.com/path?q=1'), 'https://example.com/path?q=1');
+  assert.equal(normalizeUrl('http://x.y/z'), 'http://x.y/z');
+  assert.equal(normalizeUrl('https://x.y'), 'https://x.y');
+  check('normalizeUrl: domain gets https://, existing protocol preserved', () => {});
+
+  {
+    const r = await run([target, '-w', 'tiny.txt']);
+    check('positional URL with protocol: full scan works', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(r.out.includes('HTML params: q'), r.out);
+      assert.ok(r.out.includes('XSS: param="q"'), r.out);
+      assert.ok(r.out.includes('DOM XSS'), r.out);
+    });
+    const report = JSON.parse(await readFile(path.join(workDir, 'reports/report.json'), 'utf8'));
+    check('default report written to ./reports', () => {
+      assert.ok(existsSync(path.join(workDir, 'reports/report.json')));
+      assert.ok(existsSync(path.join(workDir, 'reports/report.html')));
+      assert.equal(report.target, target);
+    });
+    await rm(path.join(workDir, 'reports'), { recursive: true, force: true });
+  }
+
+  {
+    const r = await run(['-u', target, '-w', 'tiny.txt', '-r', 'custom']);
+    check('-u flag and -r custom report dir', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(r.out.includes('Target: ' + target));
+      assert.ok(existsSync(path.join(workDir, 'custom/report.json')));
+      assert.ok(r.out.includes('custom/report.json'));
+    });
+  }
+
+  {
+    const r = await run([target, '-w', 'tiny.txt', '--no-report']);
+    check('--no-report disables report writing', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(!r.out.includes('Reports written'));
+      assert.ok(!existsSync(path.join(workDir, 'reports')));
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--no-report']);
+    check('--skip-hidden skips probing', () => {
+      assert.ok(!r.out.includes('Probing'), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--skip-scan', '--no-report']);
+    check('--skip-scan skips reflected scanning', () => {
+      assert.ok(!r.out.includes('Scanning'), r.out);
+      assert.ok(!r.out.includes('XSS: param='), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--skip-scan', '--skip-dom', '--no-report']);
+    check('--skip-dom disables DOM analysis', () => {
+      assert.ok(!r.out.includes('DOM XSS'), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--skip-scan', '--dom-sources', 'browser', '--no-report']);
+    check('--dom-sources browser excludes url sources', () => {
+      assert.ok(r.out.includes('DOM XSS findings: 0'), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--skip-scan', '--dom-sinks', 'code', '--no-report']);
+    check('--dom-sinks code excludes html sinks', () => {
+      assert.ok(r.out.includes('DOM XSS findings: 0'), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--skip-scan', '--dom-sources', 'url', '--dom-sinks', 'html', '--no-report']);
+    check('--dom-sources url --dom-sinks html finds inline flow', () => {
+      assert.ok(!r.out.includes('DOM XSS findings: 0'), r.out);
+      assert.ok(r.out.includes('sink=innerHTML'), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--skip-scan', '--no-report']);
+    check('minified script findings marked low confidence by default', () => {
+      assert.ok(r.out.includes('[?] possible DOM XSS'), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--skip-scan', '--skip-dom-minified', '--no-report']);
+    check('--skip-dom-minified skips minified scripts', () => {
+      assert.ok(!r.out.includes('[?] possible DOM XSS'), r.out);
+      assert.ok(r.out.includes('sink=innerHTML'), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '--skip-hidden', '--skip-dom', '--max-params', '1', '--no-report']);
+    check('--max-params caps scanned params', () => {
+      assert.ok(r.out.includes('Scanning 1 params'), r.out);
+    });
+  }
+
+  {
+    const r = await run([target, '-w', 'tiny.txt', '--skip-scan', '--skip-dom', '--no-report']);
+    check('-w custom wordlist controls probing count', () => {
+      assert.ok(r.out.includes('Probing 2 hidden parameter candidates'), r.out);
+    });
+  }
+
+  {
+    const r = await run(['--help']);
+    check('--help exits 0 with usage', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(r.out.includes('Usage:'));
+      assert.ok(r.out.includes('--dom-sources'));
+    });
+  }
+
+  {
+    const r = await run([]);
+    check('no URL exits 1 with usage', () => {
+      assert.equal(r.code, 1, r.out);
+      assert.ok(r.out.includes('Usage:'));
+    });
+  }
+
+  console.log(`\nAll ${passed} flag checks passed.`);
+} finally {
+  server.close();
+  await rm(workDir, { recursive: true, force: true });
+}

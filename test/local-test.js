@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { discoverParams } from '../src/modules/discovery.js';
 import { findHiddenParams } from '../src/modules/hidden.js';
 import { scanParams } from '../src/modules/scanner.js';
+import { scanDomXss } from '../src/modules/dom.js';
 
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
@@ -10,6 +11,25 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/app.js') {
     res.setHeader('content-type', 'application/javascript');
     res.end(`const uid = new URLSearchParams(location.search).get('uid');\nfetch('/api?ref=' + uid);\n`);
+    return;
+  }
+  if (u.pathname === '/dom.js') {
+    res.setHeader('content-type', 'application/javascript');
+    res.end(`document.write(location.search);\ndocument.write('hello');\n`);
+    return;
+  }
+  if (u.pathname === '/dom') {
+    res.end(`<html><body><div id="x"></div><div id="y"></div>
+<script>
+var hash = location.hash;
+var copy = hash;
+var out = document.getElementById('x');
+out.innerHTML = copy;
+var name = 'bob';
+document.getElementById('y').innerHTML = name;
+</script>
+<script src="/dom.js"></script>
+</body></html>`);
     return;
   }
   if (u.pathname === '/search') {
@@ -57,6 +77,26 @@ try {
   const name = safeResults.find((r) => r.param === 'name');
   assert.ok(name && !name.vulnerable, 'name should not be vulnerable (escaped)');
   console.log('PASS scanner: escaped param name not flagged');
+
+  const domDiscovered = await discoverParams(`${base}/dom`);
+  const domFindings = scanDomXss(domDiscovered.scripts);
+  assert.ok(
+    domFindings.some((f) => f.sink === 'innerHTML' && f.variable === 'copy'),
+    'copy-propagated taint into innerHTML should be flagged'
+  );
+  assert.ok(
+    domFindings.some((f) => f.sink === 'document.write' && f.source.includes('location.search')),
+    'direct location.search into document.write should be flagged'
+  );
+  assert.ok(
+    !domFindings.some((f) => f.variable === 'name'),
+    'safe variable name should not be flagged'
+  );
+  assert.ok(
+    !domFindings.some((f) => f.snippet.includes("'hello'")),
+    'static document.write should not be flagged'
+  );
+  console.log('PASS dom xss:', domFindings.map((f) => `${f.sink}<-${f.source}`).join(', '));
 
   console.log('\nAll tests passed.');
 } finally {

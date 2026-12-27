@@ -5,6 +5,7 @@ import path from 'node:path';
 import { discoverParams } from './modules/discovery.js';
 import { findHiddenParams } from './modules/hidden.js';
 import { scanParams } from './modules/scanner.js';
+import { scanDomXss } from './modules/dom.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -16,6 +17,7 @@ function parseArgs(argv) {
     else if (arg === '-w' || arg === '--wordlist') args.wordlist = argv[++i];
     else if (arg === '--skip-hidden') args.skipHidden = true;
     else if (arg === '--skip-scan') args.skipScan = true;
+    else if (arg === '--skip-dom') args.skipDom = true;
     else if (arg === '-h' || arg === '--help') args.help = true;
   }
   return args;
@@ -28,7 +30,8 @@ Options:
   -u, --url <url>        Target URL (required)
   -w, --wordlist <file>  Parameter wordlist (default: data/params.txt)
   --skip-hidden          Skip hidden parameter discovery
-  --skip-scan            Skip XSS scanning
+  --skip-scan            Skip reflected XSS scanning
+  --skip-dom             Skip DOM XSS (source-to-sink) analysis
   -h, --help             Show this help
 
 Only use against systems you are authorized to test.`);
@@ -45,6 +48,15 @@ async function main() {
   const discovered = await discoverParams(args.url);
   console.log(`[*] HTML params: ${discovered.htmlParams.join(', ') || '(none)'}`);
   console.log(`[*] JS params: ${discovered.jsParams.join(', ') || '(none)'}`);
+
+  if (!args.skipDom) {
+    const domFindings = scanDomXss(discovered.scripts);
+    for (const f of domFindings) {
+      console.log(`[+] DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
+      console.log(`    ${f.snippet}`);
+    }
+    console.log(`[*] DOM XSS findings: ${domFindings.length}`);
+  }
 
   const known = new Set([...discovered.htmlParams, ...discovered.jsParams]);
   let allParams = [...known];

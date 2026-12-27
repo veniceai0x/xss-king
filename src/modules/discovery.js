@@ -8,19 +8,24 @@ export async function discoverParams(baseUrl) {
   }
   const htmlParams = extractParamsFromHtml(baseline.body);
   const { srcs, inline } = extractScripts(baseline.body);
-  const jsParamSets = await mapLimit(srcs, 5, async (src) => {
+  const scripts = inline.map((code, i) => ({ url: `${baseUrl}#inline-${i}`, code }));
+  const external = await mapLimit(srcs, 5, async (src) => {
     const jsUrl = new URL(src, baseUrl).toString();
     const res = await request(jsUrl);
-    return res.ok ? extractParamsFromJs(res.body) : [];
+    return res.ok ? { url: jsUrl, code: res.body } : null;
   });
-  const jsParams = new Set(extractParamsFromJs(inline.join('\n')));
-  for (const set of jsParamSets) {
-    for (const p of set) jsParams.add(p);
+  for (const s of external) {
+    if (s) scripts.push(s);
+  }
+  const jsParams = new Set();
+  for (const s of scripts) {
+    for (const p of extractParamsFromJs(s.code)) jsParams.add(p);
   }
   return {
     url: baseUrl,
     baseline,
     htmlParams,
     jsParams: [...jsParams],
+    scripts,
   };
 }

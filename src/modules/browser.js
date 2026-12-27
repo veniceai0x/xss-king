@@ -11,7 +11,7 @@ async function getPlaywright() {
   return playwrightPromise;
 }
 
-export async function launchBrowser() {
+export async function launchBrowser({ headers = {} } = {}) {
   const { chromium } = await getPlaywright();
   const proxyEnv = process.env.HTTPS_PROXY || process.env.HTTP_PROXY;
   let proxy = null;
@@ -29,22 +29,29 @@ export async function launchBrowser() {
   const ignoreCertErrors = process.env.XSS_KING_BROWSER_IGNORE_CERT === '1';
   const browser = await chromium.launch({
     headless: true,
-    args: ['--no-sandbox', ...(ignoreCertErrors ? ['--ignore-certificate-errors'] : [])],
+    args: ['--no-sandbox'],
     ...(proxy ? { proxy } : {}),
+  });
+  const context = await browser.newContext({
+    extraHTTPHeaders: headers,
+    ignoreHTTPSErrors: ignoreCertErrors,
   });
   return {
     browser,
+    context,
     close: async () => {
+      await context.close();
       await browser.close();
       if (localProxy) localProxy.close();
     },
   };
 }
 
-export async function renderPage(browser, url, { timeout = 15000 } = {}) {
-  const page = await browser.newPage();
+export async function renderPage(context, url, { timeout = 15000 } = {}) {
+  const page = await context.newPage();
   try {
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    if (response && response.status() >= 400) return null;
     await page.waitForTimeout(500);
     return { html: await page.content(), url: page.url() };
   } catch {
@@ -54,8 +61,8 @@ export async function renderPage(browser, url, { timeout = 15000 } = {}) {
   }
 }
 
-export async function verifyXss(browser, url, { timeout = 15000 } = {}) {
-  const page = await browser.newPage();
+export async function verifyXss(context, url, { timeout = 15000 } = {}) {
+  const page = await context.newPage();
   let fired = false;
   page.on('dialog', async (dialog) => {
     fired = true;
@@ -69,7 +76,7 @@ export async function verifyXss(browser, url, { timeout = 15000 } = {}) {
   return fired;
 }
 
-export async function crawlRendered(browser, seedUrl, { maxPages = 5 } = {}) {
+export async function crawlRendered(context, seedUrl, { maxPages = 5 } = {}) {
   seedUrl = new URL(seedUrl).toString();
   const origin = new URL(seedUrl).origin;
   const seen = new Set([seedUrl]);
@@ -77,7 +84,7 @@ export async function crawlRendered(browser, seedUrl, { maxPages = 5 } = {}) {
   const pages = [];
   while (queue.length > 0 && pages.length < maxPages) {
     const url = queue.shift();
-    const rendered = await renderPage(browser, url);
+    const rendered = await renderPage(context, url);
     if (!rendered) continue;
     pages.push({ url, ok: true, status: 200, headers: { 'content-type': 'text/html' }, body: rendered.html });
     for (const link of extractTargets(rendered.html, url)) {

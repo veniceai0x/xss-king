@@ -21,6 +21,16 @@ const server = http.createServer((req, res) => {
     res.end(`<html><body><script>document.body.innerHTML += '<p id="rendered">JS-RENDERED</p><a href="/about-js">about</a>';</script></body></html>`);
     return;
   }
+  if (u.pathname === '/protected') {
+    const cookie = req.headers.cookie || '';
+    if (!cookie.includes('session=abc')) {
+      res.statusCode = 403;
+      res.end('forbidden');
+      return;
+    }
+    res.end(`<html><body><h1>Protected area</h1><form><input name="tok"></form></body></html>`);
+    return;
+  }
   if (u.pathname === '/about-js') {
     res.end(`<html><body><form><input name="fromjs"></form></body></html>`);
     return;
@@ -63,23 +73,23 @@ try {
 }
 
 try {
-  const rendered = await renderPage(session.browser, `${base}/js`);
+  const rendered = await renderPage(session.context, `${base}/js`);
   assert.ok(rendered.html.includes('JS-RENDERED'), 'JS-executed content should be in rendered HTML');
   assert.ok(rendered.html.includes('/about-js'), 'JS-added link should be in rendered HTML');
   console.log('PASS browser: JS-rendered page content');
 
-  const pages = await crawlRendered(session.browser, `${base}/`, { maxPages: 5 });
+  const pages = await crawlRendered(session.context, `${base}/`, { maxPages: 5 });
   assert.ok(pages.some((p) => p.url.includes('/about-js')), 'JS-added link should be crawled');
   console.log('PASS browser: JS-rendered crawling found', pages.map((p) => p.url).join(', '));
 
   const result = await scanParam(`${base}/search`, 'q');
   assert.ok(result && result.vulnerable, 'q should be vulnerable');
-  const verified = await verifyXss(session.browser, result.url);
+  const verified = await verifyXss(session.context, result.url);
   assert.equal(verified, true, 'alert payload should execute in browser');
   console.log('PASS browser: live verification confirms execution');
 
   const safeUrl = buildUrl(`${base}/safe`, 'name', '<script>alert(1)</script>');
-  const safeVerified = await verifyXss(session.browser, safeUrl);
+  const safeVerified = await verifyXss(session.context, safeUrl);
   assert.equal(safeVerified, false, 'escaped output must not execute');
   console.log('PASS browser: escaped output does not execute');
 
@@ -87,6 +97,24 @@ try {
   assert.equal(r.code, 0, r.out);
   assert.ok(r.out.includes('Verified in browser'), r.out);
   console.log('PASS browser: CLI --browser end-to-end verification');
+
+  const noAuth = await renderPage(session.context, `${base}/protected`);
+  assert.equal(noAuth, null, 'protected page should return null without cookie');
+  console.log('PASS browser: protected page blocked without cookie');
+
+  const authSession = await launchBrowser({ headers: { cookie: 'session=abc' } });
+  try {
+    const authed = await renderPage(authSession.context, `${base}/protected`);
+    assert.ok(authed && authed.html.includes('Protected area'), 'cookie should authenticate browser context');
+    console.log('PASS browser: --cookie authenticates browser context');
+
+    const r2 = await run([`${base}/protected`, '--browser', '--cookie', 'session=abc', '--skip-hidden', '--no-report']);
+    assert.equal(r2.code, 0, r2.out);
+    assert.ok(r2.out.includes('HTML params: tok'), r2.out);
+    console.log('PASS browser: CLI --cookie + --browser discovers authenticated params');
+  } finally {
+    await authSession.close();
+  }
 
   console.log('\nAll browser tests passed.');
 } finally {

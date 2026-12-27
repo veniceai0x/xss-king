@@ -206,14 +206,14 @@ async function main() {
   let browserSession = null;
   if (args.browser) {
     console.log('[*] Browser mode: launching headless Chromium...');
-    browserSession = await launchBrowser();
+    browserSession = await launchBrowser({ headers });
   }
 
   let pages;
   if (args.crawlPages > 0) {
     console.log(`[*] Crawling up to ${args.crawlPages} same-origin page(s)${args.browser ? ' (JS-rendered)' : ''}...`);
     pages = args.browser
-      ? await crawlRendered(browserSession.browser, args.url, { maxPages: args.crawlPages })
+      ? await crawlRendered(browserSession.context, args.url, { maxPages: args.crawlPages })
       : await crawl(args.url, { maxPages: args.crawlPages });
     if (pages.length === 0) throw new Error('Crawl failed: no pages could be fetched');
     console.log(`[*] Crawled ${pages.length} page(s): ${pages.map((p) => p.url).join(', ')}`);
@@ -235,7 +235,7 @@ async function main() {
     let effective = page;
     if (args.browser && !page.body) {
       console.log(`[*] Rendering ${page.url} in browser...`);
-      const rendered = await renderPage(browserSession.browser, page.url);
+      const rendered = await renderPage(browserSession.context, page.url);
       if (rendered) {
         effective = { ...page, ok: true, status: 200, headers: { 'content-type': 'text/html' }, body: rendered.html };
       }
@@ -250,7 +250,7 @@ async function main() {
   if (args.browser) {
     for (const r of allReflected) {
       if (r.vulnerable && r.method !== 'POST' && /^https?:\/\//.test(r.url)) {
-        r.verified = await verifyXss(browserSession.browser, r.url);
+        r.verified = await verifyXss(browserSession.context, r.url);
         if (r.verified) console.log(`[+] Verified in browser (payload executed): ${r.url}`);
         else console.log(`[?] Reflected but did not execute in browser: ${r.url}`);
       }

@@ -186,6 +186,7 @@ node src/cli.js example.com/page --browser         # render a single page and ve
 - Crawling follows links and iframes added by JavaScript, not just static HTML
 - Parameter discovery runs on the rendered DOM
 - Every reflected XSS finding is loaded in a real browser — `VERIFIED` in the report means the payload executed (alert dialog detected)
+- `--cookie` and `-H` headers are applied to the browser context too, so authenticated browsing and verification work with your session
 - If your network uses a TLS-intercepting proxy, set `XSS_KING_BROWSER_IGNORE_CERT=1`
 - The core tool works without Playwright; browser mode prints install instructions if it's missing
 
@@ -217,7 +218,7 @@ test/                  Module, CLI flag, and browser test suites
 ```bash
 node test/local-test.js    # 14 module test groups
 node test/flags-test.js    # 25 CLI flag checks against a live local server
-node test/browser-test.js  # 5 browser tests (skips if Playwright/browser unavailable)
+node test/browser-test.js  # 8 browser tests incl. authenticated contexts (skips if Playwright/browser unavailable)
 ```
 
 All tests spin up loopback-only servers. `local-test.js` covers 14 module test groups (discovery, hidden params, reflected XSS incl. JSON-in-script rejection, DOM XSS taint/propagation/multi-step flows, reports); `flags-test.js` runs 25 CLI flag checks against a live server; `browser-test.js` covers JS rendering, JS-rendered crawling, and live browser verification (skips if Playwright is unavailable).

@@ -11,25 +11,131 @@ Advanced XSS scanning tool with automatic parameter discovery, hidden parameter 
 - **DOM XSS scanning** — static source-to-sink analysis of inline and external JavaScript with configurable source/sink groups. Sources: `location.*` + `URLSearchParams` (`url`), `document.referrer/URL/documentURI/title/cookie`, `navigator.userAgent/appVersion/platform/language`, `window.name` (`browser`), `localStorage`/`sessionStorage` (`storage`), DOM element `.value` (`element`), function return values (`function`), `postMessage` events (`postmessage`), with expression-level taint propagation. Sinks: `innerHTML`/`outerHTML`/`insertAdjacentHTML` (`html`), `document.write` (`write`), `eval`/`new Function`/string `setTimeout` (`code`), event-handler `setAttribute` (`attribute`), `location` assignment/`window.open`/`srcdoc` (`navigation`), jQuery `.html()`/`.append()`/`.prepend()` (`jquery`). Findings in minified scripts are marked low confidence
 - **Scan reports** — `-r <dir>` writes `report.json` (full results) and `report.html` (standalone styled report), including Content-Security-Policy presence
 
-## Usage
+## Installation
+
+Requires **Node.js 18+**. No dependencies to install.
 
 ```bash
-node src/cli.js -u "https://target.example/page?id=1"
+git clone https://github.com/veniceai0x/xss-king.git
+cd xss-king
+node src/cli.js --help
 ```
 
-Options:
+## Quick start
+
+```bash
+# Full scan (discovery + hidden params + reflected XSS + DOM XSS) with reports
+node src/cli.js -u "https://target.example/page?id=1" -r ./reports
+```
+
+Open `./reports/report.html` in a browser for a styled report; `report.json` has the raw results.
+
+## All commands with examples
+
+### Basic scans
+
+```bash
+# Full scan of a URL that already has parameters
+node src/cli.js -u "https://target.example/search?q=test"
+
+# Full scan + save reports
+node src/cli.js -u "https://target.example/page?id=1" -r ./reports
+
+# Show help
+node src/cli.js --help
+```
+
+### Hidden parameter discovery
+
+```bash
+# Full scan including hidden parameter probing (default behavior)
+node src/cli.js -u "https://target.example/panel"
+
+# Hidden parameter probing only (skip reflected + DOM scanning) — fast recon
+node src/cli.js -u "https://target.example/panel" --skip-scan --skip-dom
+
+# Use your own parameter wordlist
+node src/cli.js -u "https://target.example/panel" -w ./my-params.txt
+```
+
+### Reflected XSS scanning only
+
+```bash
+# Skip hidden probing and DOM analysis; scan known params only
+node src/cli.js -u "https://target.example/search?q=test" --skip-hidden --skip-dom
+
+# Cap the number of params scanned on large sites
+node src/cli.js -u "https://target.example/search" --max-params 50
+```
+
+### DOM XSS scanning
+
+```bash
+# DOM analysis only — fast, no wordlist probing
+node src/cli.js -u "https://target.example/page" --skip-hidden --skip-scan
+
+# Only browser-builtin sources (navigator.*, document.title, window.name, ...)
+node src/cli.js -u "https://target.example/page" --skip-hidden --skip-scan --dom-sources browser
+
+# Only code-execution sinks (eval, new Function, string setTimeout)
+node src/cli.js -u "https://target.example/page" --skip-hidden --skip-scan --dom-sinks code
+
+# Storage sources -> HTML sinks, skipping minified bundles for speed
+node src/cli.js -u "https://target.example/page" --skip-hidden --skip-scan \
+  --dom-sources storage,element --dom-sinks html --skip-dom-minified
+```
+
+**DOM source groups** (`--dom-sources`): `url` (location.*, URLSearchParams), `browser` (navigator.*, document.referrer/URL/documentURI/title/cookie, window.name), `storage` (localStorage/sessionStorage), `element` (DOM .value), `function` (function return values), `postmessage` (postMessage events). Default: all.
+
+**DOM sink groups** (`--dom-sinks`): `html` (innerHTML/outerHTML/insertAdjacentHTML), `write` (document.write), `code` (eval/new Function/string setTimeout), `attribute` (event-handler setAttribute), `navigation` (location assignment/window.open/srcdoc), `jquery` (.html()/.append()/.prepend()). Default: all.
+
+### Combining flags
+
+```bash
+# Recon only: discover params + hidden params, no active payload scanning
+node src/cli.js -u "https://target.example/" --skip-scan --skip-dom -r ./recon
+
+# DOM-only scan of several pages in a loop
+for p in lab1 lab2 lab3; do
+  node src/cli.js -u "https://target.example/$p" --skip-hidden --skip-scan
+done
+
+# Quick reflected scan, report only (no hidden probing, no DOM)
+node src/cli.js -u "https://target.example/search?q=x" --skip-hidden --skip-dom -r ./quick
+```
+
+## Reading the output
 
 ```
--u, --url <url>        Target URL (required)
--w, --wordlist <file>  Parameter wordlist (default: data/params.txt)
--r, --report <dir>     Write report.json and report.html into <dir>
---skip-hidden          Skip hidden parameter discovery
---skip-scan            Skip reflected XSS scanning
---skip-dom             Skip DOM XSS (source-to-sink) analysis
---dom-sources <list>   DOM source groups: url,browser,storage,element,function,postmessage (default: all)
---dom-sinks <list>     DOM sink groups: html,write,code,attribute,navigation,jquery (default: all)
---skip-dom-minified    Skip analysis of minified scripts
---max-params <n>       Cap number of params scanned (default: 100)
+[*] Target: ...              Scan target
+[*] HTML params / JS params  Parameters discovered from the page and its scripts
+[+] Hidden param: ...        Parameter the app reacts to but is not linked
+[+] XSS: param=...           Reflected XSS confirmed; context and payload shown, plus evidence URL
+[+] DOM XSS: ...             Static DOM source-to-sink flow; script location and code snippet
+[?] possible DOM XSS: ...    Same, but from a minified script (low confidence)
+[*] Reports written: ...     report.json and report.html paths
+```
+
+Contexts reported for reflected XSS: `html`, `attribute`, `tag`, `script` (code), `script-string:single|double|backtick`.
+
+## Project structure
+
+```
+src/
+  cli.js               Entry point / orchestration
+  core/
+    requester.js       HTTP client + concurrency helper
+    parser.js          HTML/JS parameter & script extraction
+    context.js         Injection context detection
+    generator.js       Context-aware payloads
+  modules/
+    discovery.js       Parameter discovery from HTML + JS; retains script code
+    hidden.js          Hidden parameter detection via response diffing
+    scanner.js         Reflected XSS scanning per parameter
+    dom.js             DOM XSS static source-to-sink analysis
+    report.js          JSON + HTML report generation
+data/params.txt        Default parameter wordlist (153 entries)
+test/local-test.js     End-to-end test against a local server
 ```
 
 ## Project structure
@@ -58,7 +164,7 @@ test/local-test.js     End-to-end test against a local server
 node test/local-test.js
 ```
 
-The test spins up a loopback-only server and verifies discovery, hidden parameter detection, and XSS scanning.
+The test spins up a loopback-only server and runs 13 test groups: discovery, hidden parameter detection, reflected XSS (vulnerable + escaped + JSON-in-script rejection), DOM XSS (taint, copy/expression propagation, function returns, storage, element values, postMessage, new sources/sinks, group filters), minified confidence, and report validity.
 
 ## Disclaimer
 

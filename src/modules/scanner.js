@@ -2,6 +2,17 @@ import { request, buildUrl } from '../core/requester.js';
 import { detectContext } from '../core/context.js';
 import { payloadsFor } from '../core/generator.js';
 
+function isRawReflection(body, payload) {
+  let index = body.indexOf(payload);
+  while (index !== -1) {
+    let backslashes = 0;
+    for (let i = index - 1; i >= 0 && body[i] === '\\'; i--) backslashes++;
+    if (backslashes % 2 === 0) return true;
+    index = body.indexOf(payload, index + 1);
+  }
+  return false;
+}
+
 export async function scanParam(baseUrl, param) {
   const marker = `xkm${Math.random().toString(36).slice(2)}`;
   const probe = await request(buildUrl(baseUrl, param, marker));
@@ -12,7 +23,7 @@ export async function scanParam(baseUrl, param) {
   for (const payload of payloadsFor(context)) {
     const res = await request(buildUrl(baseUrl, param, payload));
     if (!res.ok) continue;
-    if (res.body.includes(payload)) {
+    if (isRawReflection(res.body, payload)) {
       return {
         param,
         context,

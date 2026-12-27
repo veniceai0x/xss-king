@@ -17,6 +17,7 @@ function parseArgs(argv) {
     if (arg === '-u' || arg === '--url') args.url = argv[++i];
     else if (arg === '-w' || arg === '--wordlist') args.wordlist = argv[++i];
     else if (arg === '-r' || arg === '--report') args.reportDir = argv[++i];
+    else if (arg === '--max-params') args.maxParams = Number(argv[++i]);
     else if (arg === '--skip-hidden') args.skipHidden = true;
     else if (arg === '--skip-scan') args.skipScan = true;
     else if (arg === '--skip-dom') args.skipDom = true;
@@ -32,6 +33,7 @@ Options:
   -u, --url <url>        Target URL (required)
   -w, --wordlist <file>  Parameter wordlist (default: data/params.txt)
   -r, --report <dir>     Write report.json and report.html into <dir>
+  --max-params <n>       Cap number of params scanned (default: 100)
   --skip-hidden          Skip hidden parameter discovery
   --skip-scan            Skip reflected XSS scanning
   --skip-dom             Skip DOM XSS (source-to-sink) analysis
@@ -56,7 +58,8 @@ async function main() {
   if (!args.skipDom) {
     domFindings = scanDomXss(discovered.scripts);
     for (const f of domFindings) {
-      console.log(`[+] DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
+      const tag = f.confidence === 'low' ? '[?] possible' : '[+]';
+      console.log(`${tag} DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
       console.log(`    ${f.snippet}`);
     }
     console.log(`[*] DOM XSS findings: ${domFindings.length}`);
@@ -85,8 +88,13 @@ async function main() {
 
   let scanResults = [];
   if (!args.skipScan) {
-    console.log(`[*] Scanning ${allParams.length} params for XSS...`);
-    const results = await scanParams(args.url, allParams);
+    const maxParams = args.maxParams || 100;
+    const scanList = allParams.slice(0, maxParams);
+    if (allParams.length > scanList.length) {
+      console.log(`[*] Param list truncated to ${scanList.length} of ${allParams.length} (use --max-params to raise)`);
+    }
+    console.log(`[*] Scanning ${scanList.length} params for XSS...`);
+    const results = await scanParams(args.url, scanList);
     scanResults = results;
     for (const r of results) {
       if (r.vulnerable) {
@@ -95,7 +103,7 @@ async function main() {
       }
     }
     const vulnerable = results.filter((r) => r.vulnerable);
-    console.log(`[*] Done. ${vulnerable.length} potentially vulnerable param(s) out of ${allParams.length} scanned.`);
+    console.log(`[*] Done. ${vulnerable.length} potentially vulnerable param(s) out of ${scanList.length} scanned.`);
   }
 
   if (args.reportDir) {
@@ -111,6 +119,9 @@ async function main() {
       },
       reflectedXss: scanResults,
       domXss: domFindings,
+      security: {
+        csp: Boolean(discovered.baseline.headers['content-security-policy']),
+      },
       summary: {
         htmlParams: discovered.htmlParams.length,
         jsParams: discovered.jsParams.length,

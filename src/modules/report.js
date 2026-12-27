@@ -30,7 +30,7 @@ th{background:#1e293b}.vuln{color:#f87171;font-weight:bold}.ok{color:#4ade80}
 </head>
 <body>
 <h1>XSS-King Scan Report</h1>
-<p class="meta">Target: ${esc(report.target)}<br>Generated: ${esc(report.generatedAt)}<br>Tool: ${esc(report.tool)} v${esc(report.version)}</p>
+<p class="meta">Target: ${esc(report.target)}<br>Generated: ${esc(report.generatedAt)}<br>Tool: ${esc(report.tool)} v${esc(report.version)}<br>Content-Security-Policy: ${report.security && report.security.csp ? 'present' : 'not set'}</p>
 <h2>Summary</h2>
 <table><tr><th>HTML params</th><th>JS params</th><th>Hidden params</th><th>Reflected XSS</th><th>DOM XSS</th></tr>
 <tr><td>${report.summary.htmlParams}</td><td>${report.summary.jsParams}</td><td>${report.summary.hiddenParams}</td><td class="${report.summary.reflectedVulnerable ? 'vuln' : 'ok'}">${report.summary.reflectedVulnerable}</td><td class="${report.summary.domFindings ? 'vuln' : 'ok'}">${report.summary.domFindings}</td></tr></table>
@@ -43,8 +43,8 @@ ${rows([...report.params.html.map((p) => ({ p, s: 'html' })), ...report.params.j
 ${rows(report.reflectedXss, (r) => [r.param, r.context, r.payload, r.url, r.vulnerable ? 'VULNERABLE' : 'not vulnerable'])}
 </table>
 <h2>DOM XSS findings</h2>
-<table><tr><th>Script</th><th>Sink</th><th>Source</th><th>Variable</th><th>Evidence</th></tr>
-${rows(report.domXss, (f) => [f.script, f.sink, f.source, f.variable || '-', f.snippet])}
+<table><tr><th>Script</th><th>Sink</th><th>Source</th><th>Variable</th><th>Confidence</th><th>Evidence</th></tr>
+${rows(report.domXss, (f) => [f.script, f.sink, f.source, f.variable || '-', f.confidence || 'high', f.snippet])}
 </table>
 </body>
 </html>`;

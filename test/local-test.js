@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { discoverParams } from '../src/modules/discovery.js';
 import { findHiddenParams } from '../src/modules/hidden.js';
-import { scanParams } from '../src/modules/scanner.js';
+import { scanParams, scanParam } from '../src/modules/scanner.js';
+import { extractParamsFromJs } from '../src/core/parser.js';
 import { scanDomXss } from '../src/modules/dom.js';
 import { writeReports } from '../src/modules/report.js';
 
@@ -48,6 +49,33 @@ function reflectInput() {
   if (u.pathname === '/safe') {
     const name = (u.searchParams.get('name') || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     res.end(`<html><body><p>Hello ${name}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/domadv') {
+    res.end(`<html><body><div id="x"></div><div id="y"></div>
+<script>
+function getQ() {
+  const p = new URLSearchParams(window.location.search);
+  return p.get('q');
+}
+function refresh() {
+  const qValue = getQ();
+  document.getElementById('x').innerHTML = \`<code style="color: #f39c12;">\${qValue}</code>\`;
+}
+var stored = sessionStorage.getItem('k');
+document.getElementById('y').innerHTML = \`<code>\${stored}</code>\`;
+</script>
+</body></html>`);
+    return;
+  }
+  if (u.pathname === '/jsonstring') {
+    const q = (u.searchParams.get('q') || '').replace(/</g, '\\u003c').replace(/"/g, '\\"');
+    res.end(`<html><body><script>var data = "{\\"q\\":\\"${q}\\"}";</script></body></html>`);
+    return;
+  }
+  if (u.pathname === '/scriptstring') {
+    const c = u.searchParams.get('c') || '';
+    res.end(`<html><body><script>var company = '${c}';</script></body></html>`);
     return;
   }
   if (u.pathname === '/panel') {
@@ -109,6 +137,37 @@ try {
     'DOM element value source flowing into innerHTML should be flagged'
   );
   console.log('PASS dom xss:', domFindings.map((f) => `${f.sink}<-${f.source}`).join(', '));
+
+  const jsonStringResult = await scanParam(`${base}/jsonstring`, 'q');
+  assert.ok(jsonStringResult && !jsonStringResult.vulnerable, 'escaped JSON string reflection must not be flagged');
+  console.log('PASS scanner: escaped JSON-in-script reflection not flagged');
+
+  const scriptStringResult = await scanParam(`${base}/scriptstring`, 'c');
+  assert.ok(scriptStringResult && scriptStringResult.vulnerable, 'raw single-quote string reflection should be flagged');
+  assert.ok(scriptStringResult.context.startsWith('script-string'), 'context should be script-string');
+  console.log('PASS scanner: script-string reflection flagged via', scriptStringResult.payload);
+
+  const junkParams = extractParamsFromJs('a?b=c; fetch("?e.name=1"); get("/api?ref=1"); x = y.get("uid");');
+  assert.ok(!junkParams.some((p) => p.includes('.')), 'no dotted junk params');
+  assert.ok(!junkParams.includes('b'), 'single-char URL param rejected');
+  assert.ok(junkParams.includes('ref'), 'real URL param extracted');
+  console.log('PASS parser: junk param filtering', junkParams);
+
+  const advDiscovered = await discoverParams(`${base}/domadv`);
+  const advFindings = scanDomXss(advDiscovered.scripts);
+  assert.ok(
+    advFindings.some((f) => f.variable === 'qValue'),
+    'function-return taint into template-literal innerHTML should be flagged'
+  );
+  assert.ok(
+    advFindings.some((f) => f.variable === 'stored' && f.source.includes('sessionStorage')),
+    'sessionStorage source into template-literal innerHTML should be flagged'
+  );
+  console.log('PASS dom advanced:', advFindings.map((f) => `${f.variable || f.source}<-${f.sink}`).join(', '));
+
+  const minifiedFindings = scanDomXss([{ url: 'http://x/min.js', code: 'var h=location.hash;document.getElementById("x").innerHTML=h;' + 'a'.repeat(1000) }]);
+  assert.ok(minifiedFindings.every((f) => f.confidence === 'low'), 'minified script findings should be low confidence');
+  console.log('PASS dom: minified findings marked low confidence');
 
   const reportDir = await mkdtemp(path.join(tmpdir(), 'xss-king-report-'));
   try {

@@ -1,3 +1,5 @@
+const BREAKOUT = '</script><script>alert(1)</script>';
+
 const payloads = {
   html: [
     '<script>alert(1)</script>',
@@ -9,16 +11,14 @@ const payloads = {
     '" onmouseover="alert(1)',
     "'><svg onload=alert(1)>",
   ],
-  script: [
-    '};alert(1)//',
-    '";alert(1)//',
-    "';alert(1)//",
-    '${alert(1)}',
-  ],
   tag: [
     '><script>alert(1)</script>',
     '><img src=x onerror=alert(1)>',
   ],
+  script: [BREAKOUT],
+  'script-string:single': [BREAKOUT, "';alert(1)//"],
+  'script-string:double': [BREAKOUT, '";alert(1)//'],
+  'script-string:backtick': [BREAKOUT, '`;alert(1)//'],
 };
 
 export function payloadsFor(context) {

@@ -29,15 +29,15 @@ export function extractScripts(html) {
 export function extractParamsFromJs(js) {
   const params = new Set();
   const patterns = [
-    /\breq\.query\.([A-Za-z_][\w]*)/g,
-    /\breq\.query\[['"]([A-Za-z_][\w]*)['"]\]/g,
-    /\breq\.body\.([A-Za-z_][\w]*)/g,
-    /\breq\.body\[['"]([A-Za-z_][\w]*)['"]\]/g,
-    /\$_(?:GET|POST|REQUEST)\[['"]([A-Za-z_][\w]*)['"]\]/g,
-    /searchParams\.get\(['"]([A-Za-z_][\w]*)['"]\)/g,
-    /new\s+URLSearchParams\([^)]*\)\.get\(\s*['"]([A-Za-z_][\w]*)['"]/g,
-    /getParameterByName\(['"]([A-Za-z_][\w]*)['"]\)/g,
-    /[?&]([A-Za-z_][\w.-]*)=/g,
+    /\breq\.query\.([A-Za-z_][\w-]*)/g,
+    /\breq\.query\[['"]([A-Za-z_][\w-]*)['"]\]/g,
+    /\breq\.body\.([A-Za-z_][\w-]*)/g,
+    /\breq\.body\[['"]([A-Za-z_][\w-]*)['"]\]/g,
+    /\$_(?:GET|POST|REQUEST)\[['"]([A-Za-z_][\w-]*)['"]\]/g,
+    /searchParams\.get\(['"]([A-Za-z_][\w-]*)['"]\)/g,
+    /new\s+URLSearchParams\([^)]*\)\.get\(\s*['"]([A-Za-z_][\w-]*)['"]/g,
+    /getParameterByName\(['"]([A-Za-z_][\w-]*)['"]\)/g,
+    /['"`][^'"`\n]*[?&]([A-Za-z_][\w-]{1,})=/g,
   ];
   for (const re of patterns) {
     for (const m of js.matchAll(re)) params.add(m[1]);
@@ -47,7 +47,7 @@ export function extractParamsFromJs(js) {
     searchParamVars.add(m[1]);
   }
   for (const v of searchParamVars) {
-    const re = new RegExp(`\\b${v}\\.get\\(\\s*['"]([A-Za-z_][\\w]*)['"]`, 'g');
+    const re = new RegExp(`\\b${v}\\.get\\(\\s*['"]([A-Za-z_][\\w-]*)['"]`, 'g');
     for (const m of js.matchAll(re)) params.add(m[1]);
   }
   return [...params];

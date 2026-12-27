@@ -6,10 +6,10 @@ Advanced XSS scanning tool with automatic parameter discovery, hidden parameter 
 
 - **Automatic parameter discovery** — extracts parameters from HTML forms/links and from JavaScript sources (`req.query`, `URLSearchParams.get()`, `$_GET`, etc.)
 - **Hidden parameter detection** — wordlist-based probing with response diffing to find parameters the application reacts to even when not linked
-- **Context-aware XSS engine** — detects injection context (HTML body, attribute, tag, script) and crafts matching payloads
-- **Reflected XSS scanning** with evidence URLs
-- **DOM XSS scanning** — static source-to-sink analysis of inline and external JavaScript (taints variables assigned from `location.*`, `document.referrer`, `URLSearchParams.get()`, propagates copies, and flags flows into `innerHTML`, `outerHTML`, `document.write`, `insertAdjacentHTML`, `eval`, jQuery `.html()`)
-- **Scan reports** — `-r <dir>` writes `report.json` (full results) and `report.html` (standalone styled report)
+- **Context-aware XSS engine** — detects injection context (HTML body, attribute, tag, script code, script string literals) and crafts payloads that can actually execute in that context (script breakout, quote breakout)
+- **Reflected XSS scanning** with evidence URLs and escape-aware verification (escaped/unicode-escaped reflections are not false positives)
+- **DOM XSS scanning** — static source-to-sink analysis of inline and external JavaScript. Sources: `location.*`, `document.referrer/URL/documentURI`, `URLSearchParams.get()`, DOM element values, `localStorage`/`sessionStorage`, function return values (with copy propagation). Sinks: `innerHTML`/`outerHTML` (incl. template literals), `document.write`, `insertAdjacentHTML`, `eval`, jQuery `.html()`. Findings in minified scripts are marked low confidence
+- **Scan reports** — `-r <dir>` writes `report.json` (full results) and `report.html` (standalone styled report), including Content-Security-Policy presence
 
 ## Usage
 
@@ -26,6 +26,7 @@ Options:
 --skip-hidden          Skip hidden parameter discovery
 --skip-scan            Skip reflected XSS scanning
 --skip-dom             Skip DOM XSS (source-to-sink) analysis
+--max-params <n>       Cap number of params scanned (default: 100)
 ```
 
 ## Project structure

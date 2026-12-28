@@ -14,6 +14,7 @@ import { extractForms, extractScripts } from './core/parser.js';
 import { setExtraPayloads } from './core/generator.js';
 import { launchBrowser, renderPage, verifyXss, crawlRendered } from './modules/browser.js';
 import { findFileForms, auditUploads } from './modules/upload.js';
+import { detectPageCSP, scriptPolicySummary, detectServerError } from './modules/csp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -123,6 +124,10 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
   const discovered = await discoverParams(page.url, page.body ? page : null);
   console.log(`[*] HTML params: ${discovered.htmlParams.join(', ') || '(none)'}`);
   console.log(`[*] JS params: ${discovered.jsParams.join(', ') || '(none)'}`);
+  const cspList = detectPageCSP(discovered.baseline.body || '', discovered.baseline.headers || {});
+  if (cspList.length > 0) console.log(`[*] ${scriptPolicySummary(cspList)}`);
+  const serverError = detectServerError(discovered.baseline.body);
+  if (serverError) console.log(`[!] Server error disclosed: ${serverError.type} - ${serverError.hint}`);
   const paramNames = [...discovered.htmlParams, ...discovered.jsParams];
 
   let domFindings = [];

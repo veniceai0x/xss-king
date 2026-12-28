@@ -506,6 +506,21 @@ try {
   assert.ok(audit.executable.some((e) => e.filename.includes('\0') && e.contentType.includes('html')), 'null-byte filename bypass should be flagged executable');
   console.log('PASS uploads: audit detects executable SVG and null-byte uploads');
 
+  const { parseCSP, detectPageCSP, scriptPolicySummary, detectServerError } = await import('../src/modules/csp.js');
+  const csp1 = parseCSP("default-src https://x.hacky.uk/static/; img-src https://hacky.uk/; style-src 'unsafe-inline';");
+  assert.equal(csp1.inlineScriptsAllowed, false, 'inline scripts should be blocked without unsafe-inline in script directives');
+  assert.ok(csp1.externalScriptHosts.includes('https://x.hacky.uk/static/'), 'external script host should be parsed');
+  const csp2 = parseCSP("default-src 'self'; script-src 'unsafe-inline' data:");
+  assert.equal(csp2.inlineScriptsAllowed, true, 'unsafe-inline should allow inline scripts');
+  assert.equal(csp2.dataScriptsAllowed, true, 'data: should be allowed for scripts');
+  const metaCsp = detectPageCSP('<html><head><meta http-equiv="Content-Security-Policy" content="default-src https://x/static/"></head><body></body></html>', {});
+  assert.equal(metaCsp.length, 1, 'meta CSP should be detected');
+  assert.equal(metaCsp[0].source, 'meta');
+  assert.ok(scriptPolicySummary(metaCsp).includes('inline BLOCKED'), 'policy summary should report inline blocked');
+  assert.ok(detectServerError('freemarker.core.InvalidReferenceException: boom'), 'FreeMarker error should be detected');
+  assert.equal(detectServerError('<html><body>hello</body></html>'), null, 'normal page should not trigger error detection');
+  console.log('PASS csp: policy parsing, meta detection, server error disclosure');
+
   console.log('\nAll tests passed.');
 } finally {
   server.close();

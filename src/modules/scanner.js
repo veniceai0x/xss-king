@@ -58,7 +58,8 @@ export async function scanPostParam(form, field, { onResponse } = {}) {
     const submit = await send(payload);
     if (!submit.ok) continue;
     onResponse?.(submit.body);
-    const view = await request(form.action);
+    const viewUrl = form.pageUrl || form.action;
+    const view = await request(viewUrl);
     if (!view.ok) continue;
     onResponse?.(view.body);
     if (isRawReflection(view.body, payload)) {
@@ -71,7 +72,7 @@ export async function scanPostParam(form, field, { onResponse } = {}) {
         vulnerable: true,
         context: detectContext(view.body, idx),
         payload,
-        url: form.action,
+        url: viewUrl,
       };
     }
   }

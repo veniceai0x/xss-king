@@ -11,9 +11,28 @@ import { scanDomXss } from '../src/modules/dom.js';
 import { writeReports } from '../src/modules/report.js';
 
 let storedComment = '';
+let storedComment2 = '';
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   res.setHeader('content-type', 'text/html');
+  if (u.pathname === '/stored2-submit') {
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        storedComment2 = new URLSearchParams(body).get('comment') || '';
+        res.end('ok');
+      });
+      return;
+    }
+    res.statusCode = 405;
+    res.end('method not allowed');
+    return;
+  }
+  if (u.pathname === '/stored2') {
+    res.end(`<html><body><form action="/stored2-submit" method="POST"><input name="comment"></form><div id="out">${storedComment2}</div></body></html>`);
+    return;
+  }
   if (u.pathname === '/stored') {
     if (req.method === 'POST') {
       let body = '';
@@ -284,6 +303,13 @@ try {
   const storedForms = await scanPostForms([{ action: `${base}/stored`, method: 'POST', fields: ['comment'] }]);
   assert.ok(storedForms.some((r) => r && r.stored && r.vulnerable), 'stored XSS via POST should be detected after re-fetch');
   console.log('PASS scanner: stored XSS detection via POST re-fetch');
+
+  const gapForms = await scanPostForms([{ action: `${base}/stored2-submit`, method: 'POST', fields: ['comment'], pageUrl: `${base}/stored2` }]);
+  assert.ok(
+    gapForms.some((r) => r && r.stored && r.vulnerable && r.url === `${base}/stored2`),
+    'stored check must re-fetch the rendered page (pageUrl), not the form action'
+  );
+  console.log('PASS scanner: stored check re-fetches rendered page, not form action');
 
   const { setExtraPayloads, payloadsFor } = await import('../src/core/generator.js');
   setExtraPayloads('html', [`<script>fetch('https://callback.example/x')</script>`]);

@@ -163,7 +163,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
     }
     console.log(`[*] Scanning ${scanList.length} params for XSS...`);
     scanResults = await scanParams(page.url, scanList, { onResponse: collectBody });
-    const forms = extractForms(discovered.baseline.body, page.url);
+    const forms = extractForms(discovered.baseline.body, page.url).map((f) => ({ ...f, pageUrl: page.url }));
     const postForms = forms.filter((f) => f.method === 'POST');
     if (postForms.length > 0) {
       console.log(`[*] Scanning ${postForms.length} POST form(s)...`);

@@ -36,6 +36,8 @@ const SINK_GROUPS = {
   jquery: [
     { name: 'jQuery.html', re: /\.html\(\s*([^)]+)\)/g },
     { name: 'jQuery.append', re: /\.(?:append|prepend)\(\s*([^)]+)\)/g },
+    { name: 'jQuery.attr', re: /\.attr\(\s*['"](?:href|src|action|formaction)['"]\s*,\s*([^)]+)\)/g },
+    { name: 'jQuery.selector', re: /\$\(\s*([^)'"\s][^)]*)\)/g },
   ],
 };
 
@@ -242,7 +244,8 @@ export function scanDomXss(scripts, options = {}) {
     if (minified && !includeMinified) continue;
     const { tainted, sourceRe } = findTaintedVars(s.code, groups);
     for (const f of findDangerousSinks(s.code, tainted, sourceRe, sinkPatterns)) {
-      findings.push({ ...f, script: s.url, confidence: minified ? 'low' : 'high' });
+      const lowConfidence = minified || f.source.includes('postMessage');
+      findings.push({ ...f, script: s.url, confidence: lowConfidence ? 'low' : 'high' });
     }
   }
   return findings;

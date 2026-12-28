@@ -13,16 +13,18 @@ function isRawReflection(body, payload) {
   return false;
 }
 
-async function probeAndVerify(send, evidenceUrl) {
+async function probeAndVerify(send, evidenceUrl, onResponse) {
   const marker = `xkm${Math.random().toString(36).slice(2)}`;
   const probe = await send(marker);
   if (!probe.ok) return null;
+  onResponse?.(probe.body);
   const markerIndex = probe.body.indexOf(marker);
   if (markerIndex === -1) return null;
   const context = detectContext(probe.body, markerIndex);
   for (const payload of payloadsFor(context)) {
     const res = await send(payload);
     if (!res.ok) continue;
+    onResponse?.(res.body);
     if (isRawReflection(res.body, payload)) {
       return { context, payload, vulnerable: true, url: evidenceUrl(payload) };
     }
@@ -30,16 +32,17 @@ async function probeAndVerify(send, evidenceUrl) {
   return { context, vulnerable: false, url: evidenceUrl(marker) };
 }
 
-export async function scanParam(baseUrl, param) {
+export async function scanParam(baseUrl, param, { onResponse } = {}) {
   const result = await probeAndVerify(
     (value) => request(buildUrl(baseUrl, param, value)),
-    (value) => buildUrl(baseUrl, param, value)
+    (value) => buildUrl(baseUrl, param, value),
+    onResponse
   );
   if (!result) return null;
   return { param, ...result };
 }
 
-export async function scanPostParam(form, field) {
+export async function scanPostParam(form, field, { onResponse } = {}) {
   const send = (value) => {
     const data = new URLSearchParams();
     for (const f of form.fields) data.set(f, f === field ? value : 'test');
@@ -49,18 +52,41 @@ export async function scanPostParam(form, field) {
       body: data.toString(),
     });
   };
-  const result = await probeAndVerify(send, () => `${form.action} (POST field: ${field})`);
+  const result = await probeAndVerify(send, () => `${form.action} (POST field: ${field})`, onResponse);
+
+  for (const payload of payloadsFor('html').slice(0, 2)) {
+    const submit = await send(payload);
+    if (!submit.ok) continue;
+    onResponse?.(submit.body);
+    const view = await request(form.action);
+    if (!view.ok) continue;
+    onResponse?.(view.body);
+    if (isRawReflection(view.body, payload)) {
+      const idx = view.body.indexOf(payload);
+      return {
+        param: field,
+        form: form.action,
+        method: 'POST',
+        stored: true,
+        vulnerable: true,
+        context: detectContext(view.body, idx),
+        payload,
+        url: form.action,
+      };
+    }
+  }
+
   if (!result) return null;
   return { param: field, form: form.action, method: 'POST', ...result };
 }
 
-export async function scanParams(baseUrl, params, { limit = 5 } = {}) {
+export async function scanParams(baseUrl, params, { limit = 5, onResponse } = {}) {
   const findings = [];
   let next = 0;
   async function worker() {
     while (next < params.length) {
       const param = params[next++];
-      const result = await scanParam(baseUrl, param);
+      const result = await scanParam(baseUrl, param, { onResponse });
       if (result) findings.push(result);
     }
   }
@@ -68,7 +94,7 @@ export async function scanParams(baseUrl, params, { limit = 5 } = {}) {
   return findings;
 }
 
-export async function scanPostForms(forms, { limit = 5, maxFieldsPerForm = 10 } = {}) {
+export async function scanPostForms(forms, { limit = 5, maxFieldsPerForm = 10, onResponse } = {}) {
   const postForms = forms.filter((f) => f.method === 'POST');
   const jobs = [];
   for (const form of postForms) {
@@ -76,5 +102,5 @@ export async function scanPostForms(forms, { limit = 5, maxFieldsPerForm = 10 } 
       jobs.push({ form, field });
     }
   }
-  return mapLimit(jobs, limit, async ({ form, field }) => scanPostParam(form, field));
+  return mapLimit(jobs, limit, async ({ form, field }) => scanPostParam(form, field, { onResponse }));
 }

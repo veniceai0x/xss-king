@@ -5,14 +5,28 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { discoverParams } from '../src/modules/discovery.js';
 import { findHiddenParams } from '../src/modules/hidden.js';
-import { scanParams, scanParam } from '../src/modules/scanner.js';
+import { scanParams, scanParam, scanPostForms } from '../src/modules/scanner.js';
 import { extractParamsFromJs } from '../src/core/parser.js';
 import { scanDomXss } from '../src/modules/dom.js';
 import { writeReports } from '../src/modules/report.js';
 
+let storedComment = '';
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   res.setHeader('content-type', 'text/html');
+  if (u.pathname === '/stored') {
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        storedComment = new URLSearchParams(body).get('comment') || '';
+        res.end('<html><body>stored</body></html>');
+      });
+      return;
+    }
+    res.end(`<html><body><form method="POST"><input name="comment"></form><div id="out">${storedComment}</div></body></html>`);
+    return;
+  }
   if (u.pathname === '/app.js') {
     res.setHeader('content-type', 'application/javascript');
     res.end(`const uid = new URLSearchParams(location.search).get('uid');\nfetch('/api?ref=' + uid);\n`);
@@ -86,6 +100,8 @@ var combined = h + 'suffix';
 document.getElementById('w').innerHTML = combined;
 var cb = location.hash;
 document.getElementById('v').setAttribute('onmouseover', cb);
+$('.back').attr('href', location.search);
+$(location.hash);
 eval(window.name);
 </script>
 </body></html>`);
@@ -210,6 +226,9 @@ try {
   assert.ok(moreFindings.some((f) => f.variable === 'ua' && f.source.includes('userAgent')), 'navigator.userAgent source');
   assert.ok(moreFindings.some((f) => f.variable === 't' && f.source.includes('document.title')), 'document.title source');
   assert.ok(moreFindings.some((f) => f.variable === 'e' && f.source.includes('postMessage')), 'postMessage source');
+  assert.ok(moreFindings.some((f) => f.variable === 'e' && f.confidence === 'low'), 'postMessage findings are low confidence');
+  assert.ok(moreFindings.some((f) => f.sink === 'jQuery.attr'), 'jQuery.attr sink');
+  assert.ok(moreFindings.some((f) => f.sink === 'jQuery.selector'), 'jQuery.selector sink');
   assert.ok(moreFindings.some((f) => f.variable === 'combined'), 'expression-level taint propagation');
   assert.ok(moreFindings.some((f) => f.sink === 'setAttribute' && f.variable === 'cb'), 'setAttribute event handler sink');
   assert.ok(moreFindings.some((f) => f.sink === 'eval' && f.source.includes('window.name')), 'window.name to eval sink');
@@ -261,6 +280,10 @@ try {
   } finally {
     await rm(reportDir, { recursive: true, force: true });
   }
+
+  const storedForms = await scanPostForms([{ action: `${base}/stored`, method: 'POST', fields: ['comment'] }]);
+  assert.ok(storedForms.some((r) => r && r.stored && r.vulnerable), 'stored XSS via POST should be detected after re-fetch');
+  console.log('PASS scanner: stored XSS detection via POST re-fetch');
 
   const { setExtraPayloads, payloadsFor } = await import('../src/core/generator.js');
   setExtraPayloads('html', [`<script>fetch('https://callback.example/x')</script>`]);

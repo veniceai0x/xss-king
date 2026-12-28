@@ -20,6 +20,14 @@ const server = http.createServer((req, res) => {
     res.end(`var h=location.hash;document.getElementById('m').innerHTML=h;` + 'a'.repeat(2000));
     return;
   }
+  if (u.pathname === '/probe-dom') {
+    const q = u.searchParams.get('q');
+    const sink = q
+      ? `<script>var d = new URLSearchParams(location.search).get('q'); document.getElementById('x').innerHTML = d;</script>`
+      : '';
+    res.end(`<html><body><form><input name="q"></form><div id="x"></div>${sink}</body></html>`);
+    return;
+  }
   if (u.pathname === '/auth') {
     const key = req.headers['x-api-key'];
     const cookie = req.headers.cookie || '';
@@ -268,6 +276,16 @@ try {
     const r = await run([target, '--skip-hidden', '--skip-scan', '--skip-dom', '--delay', '10', '--blind', 'https://callback.example/x', '--no-report']);
     check('--delay and --blind flags accepted', () => {
       assert.equal(r.code, 0, r.out);
+    });
+  }
+
+  {
+    const probeUrl = `http://127.0.0.1:${port}/probe-dom`;
+    const r = await run([probeUrl, '--skip-hidden', '--no-report']);
+    check('DOM analysis covers parameter-probe responses', () => {
+      assert.equal(r.code, 0, r.out);
+      assert.ok(r.out.includes('probe responses'), r.out);
+      assert.ok(r.out.includes('sink=innerHTML'), r.out);
     });
   }
 

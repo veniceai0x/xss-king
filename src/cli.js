@@ -10,7 +10,7 @@ import { writeReports } from './modules/report.js';
 import { crawl } from './modules/crawler.js';
 import { normalizeUrl } from './utils/url.js';
 import { configureRequests } from './core/requester.js';
-import { extractForms } from './core/parser.js';
+import { extractForms, extractScripts } from './core/parser.js';
 import { setExtraPayloads } from './core/generator.js';
 import { launchBrowser, renderPage, verifyXss, crawlRendered } from './modules/browser.js';
 
@@ -153,6 +153,8 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
   }
 
   let scanResults = [];
+  const probeBodies = [];
+  const collectBody = (body) => probeBodies.push(body);
   if (!args.skipScan) {
     const maxParams = args.maxParams || 100;
     const scanList = allParams.slice(0, maxParams);
@@ -160,13 +162,35 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
       console.log(`[*] Param list truncated to ${scanList.length} of ${allParams.length} (use --max-params to raise)`);
     }
     console.log(`[*] Scanning ${scanList.length} params for XSS...`);
-    scanResults = await scanParams(page.url, scanList);
+    scanResults = await scanParams(page.url, scanList, { onResponse: collectBody });
     const forms = extractForms(discovered.baseline.body, page.url);
     const postForms = forms.filter((f) => f.method === 'POST');
     if (postForms.length > 0) {
       console.log(`[*] Scanning ${postForms.length} POST form(s)...`);
-      const formResults = await scanPostForms(postForms);
+      const formResults = await scanPostForms(postForms, { onResponse: collectBody });
       scanResults = [...scanResults, ...formResults.filter(Boolean)];
+    }
+    if (!args.skipDom && probeBodies.length > 0) {
+      const extraScripts = [];
+      for (const body of probeBodies) {
+        for (const code of extractScripts(body).inline) {
+          extraScripts.push({ url: page.url, code });
+        }
+      }
+      if (extraScripts.length > 0) {
+        const seen = new Set(domFindings.map((f) => `${f.sink}|${f.source}|${f.script}|${f.snippet}`));
+        for (const f of scanDomXss(extraScripts, domOptions(args))) {
+          const key = `${f.sink}|${f.source}|${f.script}|${f.snippet}`;
+          if (!seen.has(key)) {
+            domFindings.push(f);
+            seen.add(key);
+            const tag = f.confidence === 'low' ? '[?] possible' : '[+]';
+            console.log(`${tag} DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
+            console.log(`    ${f.snippet}`);
+          }
+        }
+        console.log(`[*] DOM XSS findings (incl. probe responses): ${domFindings.length}`);
+      }
     }
     for (const r of scanResults) {
       if (r.vulnerable) {
@@ -249,7 +273,7 @@ async function main() {
   const allReflected = pageResults.flatMap((r) => r.scanResults);
   if (args.browser) {
     for (const r of allReflected) {
-      if (r.vulnerable && r.method !== 'POST' && /^https?:\/\//.test(r.url)) {
+      if (r.vulnerable && /^https?:\/\//.test(r.url) && (r.method !== 'POST' || r.stored)) {
         r.verified = await verifyXss(browserSession.context, r.url);
         if (r.verified) console.log(`[+] Verified in browser (payload executed): ${r.url}`);
         else console.log(`[?] Reflected but did not execute in browser: ${r.url}`);

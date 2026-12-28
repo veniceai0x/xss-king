@@ -12,9 +12,10 @@ import { normalizeUrl } from './utils/url.js';
 import { configureRequests, request, importCookies } from './core/requester.js';
 import { extractForms, extractScripts } from './core/parser.js';
 import { setExtraPayloads } from './core/generator.js';
-import { launchBrowser, renderPage, verifyXss, crawlRendered } from './modules/browser.js';
+import { launchBrowser, renderPage, verifyXss, crawlRendered, submitFormAndVerify } from './modules/browser.js';
 import { findFileForms, auditUploads } from './modules/upload.js';
 import { detectPageCSP, scriptPolicySummary, detectServerError } from './modules/csp.js';
+import { detectSignedForms, forgeAndScan } from './modules/signature.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -191,6 +192,18 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
         scanResults = [...scanResults, ...formResults.filter(Boolean)];
       }
     }
+    const signedForms = detectSignedForms(discovered.baseline.body || '', page.url);
+    if (signedForms.length > 0) {
+      console.log(`[*] Detected ${signedForms.length} form(s) with client-side signatures - forging...`);
+      for (const form of signedForms) {
+        const forged = await forgeAndScan(form, { onResponse: collectBody });
+        for (const r of forged) {
+          console.log(`[+] XSS (forged client-side signature): param="${r.param}" context=${r.context}`);
+          console.log(`    ${r.url}`);
+        }
+        scanResults = [...scanResults, ...forged];
+      }
+    }
     const fileForms = findFileForms(discovered.baseline.body, page.url);
     if (fileForms.length > 0) {
       console.log(`[*] Auditing ${fileForms.length} file upload form(s)...`);
@@ -365,6 +378,44 @@ async function main() {
       }
       if (!r.verified) console.log(`[?] Reflected but did not execute in browser: ${r.url}`);
     }
+    const allForms = pageResults.flatMap((r) =>
+      extractForms(r.discovered.baseline.body || '', r.url).map((f) => ({ ...f, pageUrl: r.url }))
+    );
+    const submitTargets = allForms
+      .filter((f) => f.fields.some((x) => f.types[x] !== 'hidden' && f.types[x] !== 'file'))
+      .slice(0, 3);
+    if (submitTargets.length > 0) console.log(`[*] Browser form submission testing (${submitTargets.length} form(s))...`);
+    for (const form of submitTargets) {
+      const fields = form.fields.filter((x) => form.types[x] !== 'hidden' && form.types[x] !== 'file');
+      for (const field of fields.slice(0, 3)) {
+        let done = false;
+        for (const payload of ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>']) {
+          const res = await submitFormAndVerify(browserSession.context, {
+            pageUrl: form.pageUrl,
+            formAction: form.action,
+            fieldName: field,
+            payload,
+          });
+          if (res.fired) {
+            console.log(`[+] VERIFIED via browser form submission: param="${field}" payload=${payload}`);
+            console.log(`    ${res.url}`);
+            allReflected.push({
+              param: field,
+              vulnerable: true,
+              verified: true,
+              context: 'html',
+              payload,
+              url: res.url,
+              formSubmit: true,
+              method: form.method,
+            });
+            done = true;
+            break;
+          }
+        }
+        if (done) break;
+      }
+    }
   }
   if (browserSession) await browserSession.close();
   const vulnerable = allReflected.filter((r) => r.vulnerable);
@@ -374,7 +425,7 @@ async function main() {
   if (args.reportDir) {
     const report = {
       tool: 'xss-king',
-      version: '0.1.0',
+      version: '0.2.0',
       generatedAt: new Date().toISOString(),
       target: args.url,
       crawl: {
@@ -384,6 +435,9 @@ async function main() {
       },
       security: {
         csp: Boolean(pageResults[0].discovered.baseline.headers['content-security-policy']),
+        cspPolicies: pageResults
+          .map((r) => scriptPolicySummary(detectPageCSP(r.discovered.baseline.body || '', r.discovered.baseline.headers || {})))
+          .filter((s) => s && s !== 'no CSP detected'),
       },
       domConfig: args.skipDom
         ? null

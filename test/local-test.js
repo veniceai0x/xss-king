@@ -1,5 +1,6 @@
 import http from 'node:http';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -238,6 +239,21 @@ document.getElementById('y').innerHTML = \`<code>\${stored}</code>\`;
   if (u.pathname === '/panel') {
     const secret = u.searchParams.get('secret');
     res.end(`<html><body><h1>Panel</h1>${secret ? `<p>Secret area: ${secret}</p>` : ''}</body></html>`);
+    return;
+  }
+  if (u.pathname === '/sig-form') {
+    res.end(`<html><body><script>function hex_sha256(s){return s;}</script><form action="/sig-target" method="GET"><input type="text" name="name"><input type="hidden" name="sig"><input type="submit"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/sig-target') {
+    const name = u.searchParams.get('name') || '';
+    const sig = u.searchParams.get('sig') || '';
+    const expected = createHash('sha256').update(`name=${encodeURIComponent(name)}`).digest('hex');
+    if (sig !== expected) {
+      res.end('<html><body><p>Invalid signature</p></body></html>');
+      return;
+    }
+    res.end(`<html><body><p>Hello ${name}</p></body></html>`);
     return;
   }
   if (u.pathname === '/overlong') {
@@ -520,6 +536,15 @@ try {
   assert.ok(detectServerError('freemarker.core.InvalidReferenceException: boom'), 'FreeMarker error should be detected');
   assert.equal(detectServerError('<html><body>hello</body></html>'), null, 'normal page should not trigger error detection');
   console.log('PASS csp: policy parsing, meta detection, server error disclosure');
+
+  const { detectSignedForms, forgeAndScan } = await import('../src/modules/signature.js');
+  const sigDiscovered = await discoverParams(`${base}/sig-form`);
+  const signedForms = detectSignedForms(sigDiscovered.baseline.body, `${base}/sig-form`);
+  assert.equal(signedForms.length, 1, 'signed form should be detected');
+  assert.equal(signedForms[0].sigField, 'sig');
+  const forged = await forgeAndScan(signedForms[0]);
+  assert.ok(forged.some((r) => r.vulnerable && r.viaSignature), 'forged signature should yield reflected XSS');
+  console.log('PASS signature: client-side signature forging detects reflected XSS');
 
   console.log('\nAll tests passed.');
 } finally {

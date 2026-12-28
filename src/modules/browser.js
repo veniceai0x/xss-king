@@ -91,6 +91,52 @@ export async function verifyXss(context, url, { timeout = 15000, interact = fals
   return fired;
 }
 
+export async function submitFormAndVerify(context, { pageUrl, formAction, fieldName, payload, timeout = 15000 }) {
+  const page = await context.newPage();
+  let fired = false;
+  let submitStarted = false;
+  let navigated = false;
+  let initialUrl = pageUrl;
+  page.on('dialog', async (dialog) => {
+    if (submitStarted && (navigated || page.url() !== initialUrl)) fired = true;
+    await dialog.dismiss();
+  });
+  try {
+    await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout });
+    initialUrl = page.url();
+    await page.waitForTimeout(800);
+    const forms = await page.$$('form');
+    let form = forms[0];
+    for (const f of forms) {
+      const action = await f.getAttribute('action');
+      const resolved = action ? new URL(action, page.url()).toString() : page.url();
+      if (resolved === formAction) {
+        form = f;
+        break;
+      }
+    }
+    if (!form) return { fired: false, reason: 'no form found' };
+    const field = await form.$(`[name="${fieldName}"]`);
+    if (!field) return { fired: false, reason: `field ${fieldName} not found` };
+    await field.fill(payload);
+    submitStarted = true;
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }).then(() => { navigated = true; }).catch(() => {}),
+      form.evaluate((f) => {
+        const btn = f.querySelector('input[type="submit"], button[type="submit"], button:not([type])');
+        if (btn) btn.click();
+        else f.submit();
+      }),
+    ]);
+    await page.waitForTimeout(1500);
+    return { fired, url: page.url(), html: await page.content() };
+  } catch (err) {
+    return { fired, error: err.message };
+  } finally {
+    await page.close();
+  }
+}
+
 export async function crawlRendered(context, seedUrl, { maxPages = 5 } = {}) {
   seedUrl = new URL(seedUrl).toString();
   const origin = new URL(seedUrl).origin;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser, renderPage, verifyXss, crawlRendered } from '../src/modules/browser.js';
+import { launchBrowser, renderPage, verifyXss, crawlRendered, submitFormAndVerify } from '../src/modules/browser.js';
 import { scanParam } from '../src/modules/scanner.js';
 import { buildUrl } from '../src/core/requester.js';
 
@@ -51,6 +51,20 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/safe') {
     const name = (u.searchParams.get('name') || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     res.end(`<html><body><p>Hello ${name}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/form-page') {
+    res.end(`<html><body><form action="/form-target" method="post"><input name="comment"><input type="submit"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/form-target') {
+    if (req.method !== 'POST') { res.statusCode = 405; res.end('method not allowed'); return; }
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const comment = new URLSearchParams(body).get('comment') || '';
+      res.end(`<html><body><p>Hello ${comment}</p></body></html>`);
+    });
     return;
   }
   res.statusCode = 404;
@@ -112,6 +126,15 @@ try {
   const interactFocus = await verifyXss(session.context, `${base}/focus-xss`, { interact: true });
   assert.equal(interactFocus, true, 'interaction verification should focus inputs and confirm');
   console.log('PASS browser: interaction verification focuses inputs');
+
+  const formResult = await submitFormAndVerify(session.context, {
+    pageUrl: `${base}/form-page`,
+    formAction: `${base}/form-target`,
+    fieldName: 'comment',
+    payload: '<script>alert(1)</script>',
+  });
+  assert.equal(formResult.fired, true, 'form submission with payload should execute alert');
+  console.log('PASS browser: form submission testing verifies execution');
 
   const r = await run([`${base}/search?q=test`, '--browser', '--skip-hidden', '--no-report']);
   assert.equal(r.code, 0, r.out);

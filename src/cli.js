@@ -171,6 +171,20 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
       const formResults = await scanPostForms(postForms, { onResponse: collectBody });
       scanResults = [...scanResults, ...formResults.filter(Boolean)];
     }
+    const getForms = forms.filter((f) => f.method === 'GET' && f.action !== page.url);
+    if (getForms.length > 0) {
+      console.log(`[*] Scanning ${getForms.length} GET form(s)...`);
+      for (const form of getForms) {
+        const formResults = await scanParams(form.action, form.fields, { onResponse: collectBody });
+        for (const r of formResults) {
+          if (r.vulnerable) {
+            console.log(`[+] XSS (GET form): param="${r.param}" context=${r.context} payload=${r.payload}`);
+            console.log(`    ${r.url}`);
+          }
+        }
+        scanResults = [...scanResults, ...formResults.filter(Boolean)];
+      }
+    }
     if (allParams.length > 0) {
       console.log(`[*] Scanning parameter names for injection...`);
       const nameResults = await scanParamNames(page.url, allParams, { onResponse: collectBody, limit: 3 });
@@ -301,11 +315,27 @@ async function main() {
   const allReflected = pageResults.flatMap((r) => r.scanResults);
   if (args.browser) {
     for (const r of allReflected) {
-      if (r.vulnerable && /^https?:\/\//.test(r.url) && (r.method !== 'POST' || r.stored)) {
-        r.verified = await verifyXss(browserSession.context, r.url, { interact: true });
-        if (r.verified) console.log(`[+] Verified in browser (payload executed): ${r.url}`);
-        else console.log(`[?] Reflected but did not execute in browser: ${r.url}`);
+      if (!r.vulnerable || (r.method === 'POST' && !r.stored)) continue;
+      const candidateUrls = (r.candidates || []).map((c) => c.url).filter((u) => /^https?:\/\//.test(u));
+      if (candidateUrls.length === 0) {
+        if (/^https?:\/\//.test(r.url)) candidateUrls.push(r.url);
+        else continue;
       }
+      r.verified = false;
+      for (const u of candidateUrls) {
+        if (await verifyXss(browserSession.context, u, { interact: true })) {
+          const c = (r.candidates || []).find((x) => x.url === u);
+          if (c) {
+            r.payload = c.payload;
+            r.context = c.context;
+          }
+          r.url = u;
+          r.verified = true;
+          console.log(`[+] Verified in browser (payload executed): ${u}`);
+          break;
+        }
+      }
+      if (!r.verified) console.log(`[?] Reflected but did not execute in browser: ${r.url}`);
     }
   }
   if (browserSession) await browserSession.close();

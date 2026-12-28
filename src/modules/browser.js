@@ -70,10 +70,11 @@ export async function verifyXss(context, url, { timeout = 15000, interact = fals
   });
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(1500);
     if (interact && !fired) {
       const inputs = await page.$$('input, textarea, select, [contenteditable="true"]');
       for (const el of inputs.slice(0, 5)) {
+        try { await el.hover({ timeout: 1500 }); } catch {}
         try { await el.focus({ timeout: 1500 }); } catch {}
       }
       await page.waitForTimeout(500);

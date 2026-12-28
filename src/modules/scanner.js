@@ -26,17 +26,33 @@ async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payload
   }
   if (indices.length === 0) return null;
   const contexts = [...new Set(indices.map((i) => detectContext(probe.body, i)))];
-  for (const context of contexts) {
-    for (const payload of payloadFn(context)) {
-      const res = await send(payload);
-      if (!res.ok) continue;
-      onResponse?.(res.body);
-      if (isRawReflection(res.body, payload)) {
-        return { context, payload, vulnerable: true, url: evidenceUrl(payload) };
+  const candidates = [];
+  const collect = async (encode) => {
+    for (const context of contexts) {
+      for (const payload of payloadFn(context)) {
+        if (candidates.length >= 10) return;
+        const value = encode ? encodeURIComponent(payload) : payload;
+        const res = await send(value);
+        if (!res.ok) continue;
+        onResponse?.(res.body);
+        if (isRawReflection(res.body, payload)) {
+          candidates.push({ context, payload, url: evidenceUrl(value), ...(encode ? { doubleEncoded: true } : {}) });
+        }
       }
     }
-  }
-  return { context: contexts[0], vulnerable: false, url: evidenceUrl(marker) };
+  };
+  await collect(false);
+  if (candidates.length === 0) await collect(true);
+  if (candidates.length === 0) return { context: contexts[0], vulnerable: false, url: evidenceUrl(marker) };
+  const first = candidates[0];
+  return {
+    context: first.context,
+    payload: first.payload,
+    vulnerable: true,
+    url: first.url,
+    ...(first.doubleEncoded ? { doubleEncoded: true } : {}),
+    candidates,
+  };
 }
 
 export async function scanParam(baseUrl, param, { onResponse } = {}) {

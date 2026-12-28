@@ -40,6 +40,21 @@ if (u.pathname === '/sess-submit') {
   res.end('method not allowed');
   return;
 }
+  if (u.pathname === '/getform') {
+    res.end(`<html><body><form action="/getform-target" method="GET"><input name="q"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/getform-target') {
+    const q = u.searchParams.get('q') || '';
+    res.end(`<html><body><p>Hello ${q}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/double') {
+    const raw = u.searchParams.get('name') || '';
+    const filtered = raw.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    res.end(`<html><body><p>Hello ${decodeURIComponent(filtered)}</p></body></html>`);
+    return;
+  }
   if (u.pathname === '/nameinj') {
     const blocks = [...u.searchParams.entries()]
       .map(([k, v]) => `var key = '${k}'; $scope.query[key] = '${v}'; $scope.value = $parse(key)($scope.query);`)
@@ -396,6 +411,17 @@ try {
   const sessResults = await scanPostForms([{ ...sessForm, pageUrl: `${base}/sess-form` }]);
   assert.ok(sessResults.some((r) => r && r.stored && r.vulnerable), 'cookie jar should maintain session for POST requests');
   console.log('PASS scanner: cookie jar maintains session across requests');
+
+  const gfDiscovered = await discoverParams(`${base}/getform`);
+  const gfForms = extractForms(gfDiscovered.baseline.body, `${base}/getform`);
+  const gfForm = gfForms.find((f) => f.method === 'GET');
+  const gfResults = await scanParams(gfForm.action, gfForm.fields);
+  assert.ok(gfResults.some((r) => r && r.vulnerable), 'GET form action scanning should find reflected XSS');
+  console.log('PASS scanner: GET form action scanning');
+
+  const doubleResult = await scanParam(`${base}/double`, 'name');
+  assert.ok(doubleResult && doubleResult.vulnerable && doubleResult.doubleEncoded, 'double-encode bypass should be detected');
+  console.log('PASS scanner: double-encode bypass detection');
 
   const nameResults = await scanParamNames(`${base}/nameinj`, ['search']);
   assert.ok(nameResults.some((r) => r.vulnerable && r.viaName), 'param-name injection should be detected');

@@ -61,7 +61,7 @@ export async function renderPage(context, url, { timeout = 15000 } = {}) {
   }
 }
 
-export async function verifyXss(context, url, { timeout = 15000 } = {}) {
+export async function verifyXss(context, url, { timeout = 15000, interact = false } = {}) {
   const page = await context.newPage();
   let fired = false;
   page.on('dialog', async (dialog) => {
@@ -71,6 +71,20 @@ export async function verifyXss(context, url, { timeout = 15000 } = {}) {
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForTimeout(800);
+    if (interact && !fired) {
+      const inputs = await page.$$('input, textarea, select, [contenteditable="true"]');
+      for (const el of inputs.slice(0, 5)) {
+        try { await el.focus({ timeout: 1500 }); } catch {}
+      }
+      await page.waitForTimeout(500);
+      const links = await page.$$('a');
+      for (const link of links.slice(0, 10)) {
+        if (fired) break;
+        try { await link.click({ timeout: 2000 }); } catch {}
+        await page.waitForTimeout(400);
+      }
+      await page.waitForTimeout(800);
+    }
   } catch {}
   await page.close();
   return fired;

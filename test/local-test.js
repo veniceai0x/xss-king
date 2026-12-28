@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { discoverParams } from '../src/modules/discovery.js';
 import { findHiddenParams } from '../src/modules/hidden.js';
-import { scanParams, scanParam, scanPostForms } from '../src/modules/scanner.js';
+import { scanParams, scanParam, scanPostForms, scanParamNames } from '../src/modules/scanner.js';
 import { extractParamsFromJs, extractForms } from '../src/core/parser.js';
 import { scanDomXss } from '../src/modules/dom.js';
 import { writeReports } from '../src/modules/report.js';
@@ -40,6 +40,13 @@ if (u.pathname === '/sess-submit') {
   res.end('method not allowed');
   return;
 }
+  if (u.pathname === '/nameinj') {
+    const blocks = [...u.searchParams.entries()]
+      .map(([k, v]) => `var key = '${k}'; $scope.query[key] = '${v}'; $scope.value = $parse(key)($scope.query);`)
+      .join('\n');
+    res.end(`<html><body><script>angular.module('labApp', []).controller('vulnCtrl',function($scope, $parse) { $scope.query = {}; ${blocks} });</script><h1 ng-controller=vulnCtrl>{{value}}</h1><form><input name="search"></form></body></html>`);
+    return;
+  }
   if (u.pathname === '/multi') {
     const q = (u.searchParams.get('q') || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     res.end(`<html><body><h1>Results for '${q}'</h1><form><input name="q" value="${q}"></form></body></html>`);
@@ -389,6 +396,15 @@ try {
   const sessResults = await scanPostForms([{ ...sessForm, pageUrl: `${base}/sess-form` }]);
   assert.ok(sessResults.some((r) => r && r.stored && r.vulnerable), 'cookie jar should maintain session for POST requests');
   console.log('PASS scanner: cookie jar maintains session across requests');
+
+  const nameResults = await scanParamNames(`${base}/nameinj`, ['search']);
+  assert.ok(nameResults.some((r) => r.vulnerable && r.viaName), 'param-name injection should be detected');
+  console.log('PASS scanner: param-name injection scanning');
+
+  const nameScripts = [{ url: 'http://x/nameinj.js', code: `var key = 'search'; $scope.value = $parse(key)($scope.query);` }];
+  const nameFindings = scanDomXss(nameScripts, { paramNames: ['search'] });
+  assert.ok(nameFindings.some((f) => f.sink === '$parse' && f.source === 'paramName:search'), 'param name flowing into $parse should be flagged');
+  console.log('PASS dom: param-name to $parse taint detection');
 
   const { setExtraPayloads, payloadsFor } = await import('../src/core/generator.js');
   setExtraPayloads('html', [`<script>fetch('https://callback.example/x')</script>`]);

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { discoverParams } from './modules/discovery.js';
 import { findHiddenParams } from './modules/hidden.js';
-import { scanParams, scanPostForms } from './modules/scanner.js';
+import { scanParams, scanPostForms, scanParamNames } from './modules/scanner.js';
 import { scanDomXss, DOM_SOURCE_GROUPS, DOM_SINK_GROUPS } from './modules/dom.js';
 import { writeReports } from './modules/report.js';
 import { crawl } from './modules/crawler.js';
@@ -122,10 +122,11 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
   const discovered = await discoverParams(page.url, page.body ? page : null);
   console.log(`[*] HTML params: ${discovered.htmlParams.join(', ') || '(none)'}`);
   console.log(`[*] JS params: ${discovered.jsParams.join(', ') || '(none)'}`);
+  const paramNames = [...discovered.htmlParams, ...discovered.jsParams];
 
   let domFindings = [];
   if (!args.skipDom) {
-    domFindings = scanDomXss(discovered.scripts, domOptions(args));
+    domFindings = scanDomXss(discovered.scripts, { ...domOptions(args), paramNames });
     for (const f of domFindings) {
       const tag = f.confidence === 'low' ? '[?] possible' : '[+]';
       console.log(`${tag} DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
@@ -170,6 +171,17 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
       const formResults = await scanPostForms(postForms, { onResponse: collectBody });
       scanResults = [...scanResults, ...formResults.filter(Boolean)];
     }
+    if (allParams.length > 0) {
+      console.log(`[*] Scanning parameter names for injection...`);
+      const nameResults = await scanParamNames(page.url, allParams, { onResponse: collectBody, limit: 3 });
+      for (const r of nameResults) {
+        if (r.vulnerable) {
+          console.log(`[+] XSS (param name): name="${r.param}" trigger="${r.triggerParam}" context=${r.context}`);
+          console.log(`    ${r.url}`);
+        }
+      }
+      scanResults = [...scanResults, ...nameResults];
+    }
     if (!args.skipDom && probeBodies.length > 0) {
       const extraScripts = [];
       const knownScriptUrls = new Set(discovered.scripts.map((s) => s.url));
@@ -194,7 +206,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
       }
       if (extraScripts.length > 0) {
         const seen = new Set(domFindings.map((f) => `${f.sink}|${f.source}|${f.script}|${f.snippet}`));
-        for (const f of scanDomXss(extraScripts, domOptions(args))) {
+        for (const f of scanDomXss(extraScripts, { ...domOptions(args), paramNames })) {
           const key = `${f.sink}|${f.source}|${f.script}|${f.snippet}`;
           if (!seen.has(key)) {
             domFindings.push(f);
@@ -208,7 +220,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
       }
     }
     for (const r of scanResults) {
-      if (r.vulnerable) {
+      if (r.vulnerable && !r.viaName) {
         const label = r.method === 'POST' ? 'XSS (POST form)' : 'XSS';
         console.log(`[+] ${label}: param="${r.param}" context=${r.context} payload=${r.payload}`);
         console.log(`    ${r.url}`);
@@ -290,7 +302,7 @@ async function main() {
   if (args.browser) {
     for (const r of allReflected) {
       if (r.vulnerable && /^https?:\/\//.test(r.url) && (r.method !== 'POST' || r.stored)) {
-        r.verified = await verifyXss(browserSession.context, r.url);
+        r.verified = await verifyXss(browserSession.context, r.url, { interact: true });
         if (r.verified) console.log(`[+] Verified in browser (payload executed): ${r.url}`);
         else console.log(`[?] Reflected but did not execute in browser: ${r.url}`);
       }

@@ -31,6 +31,14 @@ const server = http.createServer((req, res) => {
     res.end(`<html><body><h1>Protected area</h1><form><input name="tok"></form></body></html>`);
     return;
   }
+  if (u.pathname === '/click-xss') {
+    res.end(`<html><body><a href="javascript:alert(1)">Click me</a></body></html>`);
+    return;
+  }
+  if (u.pathname === '/focus-xss') {
+    res.end(`<html><body><input id="f" onfocus="alert(1)"></body></html>`);
+    return;
+  }
   if (u.pathname === '/about-js') {
     res.end(`<html><body><form><input name="fromjs"></form></body></html>`);
     return;
@@ -92,6 +100,18 @@ try {
   const safeVerified = await verifyXss(session.context, safeUrl);
   assert.equal(safeVerified, false, 'escaped output must not execute');
   console.log('PASS browser: escaped output does not execute');
+
+  const plainClick = await verifyXss(session.context, `${base}/click-xss`);
+  assert.equal(plainClick, false, 'load-only verification should not fire for click payload');
+  const interactClick = await verifyXss(session.context, `${base}/click-xss`, { interact: true });
+  assert.equal(interactClick, true, 'interaction verification should click links and confirm');
+  console.log('PASS browser: interaction verification clicks links');
+
+  const plainFocus = await verifyXss(session.context, `${base}/focus-xss`);
+  assert.equal(plainFocus, false, 'load-only verification should not fire for focus payload');
+  const interactFocus = await verifyXss(session.context, `${base}/focus-xss`, { interact: true });
+  assert.equal(interactFocus, true, 'interaction verification should focus inputs and confirm');
+  console.log('PASS browser: interaction verification focuses inputs');
 
   const r = await run([`${base}/search?q=test`, '--browser', '--skip-hidden', '--no-report']);
   assert.equal(r.code, 0, r.out);

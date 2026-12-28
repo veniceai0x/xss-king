@@ -1,6 +1,8 @@
 import { request, buildUrl, mapLimit } from '../core/requester.js';
 import { detectContext } from '../core/context.js';
-import { payloadsFor } from '../core/generator.js';
+import { payloadsFor, overlongEncode } from '../core/generator.js';
+
+export const RAW_PREFIX = '\u0000xkm-raw\u0000';
 
 function isRawReflection(body, payload) {
   let index = body.indexOf(payload);
@@ -13,7 +15,7 @@ function isRawReflection(body, payload) {
   return false;
 }
 
-async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payloadsFor) {
+async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payloadsFor, { overlong = false } = {}) {
   const marker = `xkm${Math.random().toString(36).slice(2)}`;
   const probe = await send(marker);
   if (!probe.ok) return null;
@@ -27,22 +29,31 @@ async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payload
   if (indices.length === 0) return null;
   const contexts = [...new Set(indices.map((i) => detectContext(probe.body, i)))];
   const candidates = [];
-  const collect = async (encode) => {
+  const collect = async (mode) => {
     for (const context of contexts) {
       for (const payload of payloadFn(context)) {
         if (candidates.length >= 10) return;
-        const value = encode ? encodeURIComponent(payload) : payload;
+        let value = payload;
+        if (mode === 'double') value = encodeURIComponent(payload);
+        else if (mode === 'overlong') value = RAW_PREFIX + overlongEncode(payload);
         const res = await send(value);
         if (!res.ok) continue;
         onResponse?.(res.body);
         if (isRawReflection(res.body, payload)) {
-          candidates.push({ context, payload, url: evidenceUrl(value), ...(encode ? { doubleEncoded: true } : {}) });
+          candidates.push({
+            context,
+            payload,
+            url: evidenceUrl(value),
+            ...(mode === 'double' ? { doubleEncoded: true } : {}),
+            ...(mode === 'overlong' ? { overlong: true } : {}),
+          });
         }
       }
     }
   };
-  await collect(false);
-  if (candidates.length === 0) await collect(true);
+  await collect('raw');
+  if (candidates.length === 0) await collect('double');
+  if (candidates.length === 0 && overlong) await collect('overlong');
   if (candidates.length === 0) return { context: contexts[0], vulnerable: false, url: evidenceUrl(marker) };
   const first = candidates[0];
   return {
@@ -56,10 +67,13 @@ async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payload
 }
 
 export async function scanParam(baseUrl, param, { onResponse } = {}) {
+  const rawUrl = (raw) => `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${param}=${raw}`;
   const result = await probeAndVerify(
-    (value) => request(buildUrl(baseUrl, param, value)),
-    (value) => buildUrl(baseUrl, param, value),
-    onResponse
+    (value) => (value.startsWith(RAW_PREFIX) ? request(rawUrl(value.slice(RAW_PREFIX.length))) : request(buildUrl(baseUrl, param, value))),
+    (value) => (value.startsWith(RAW_PREFIX) ? rawUrl(value.slice(RAW_PREFIX.length)) : buildUrl(baseUrl, param, value)),
+    onResponse,
+    payloadsFor,
+    { overlong: true }
   );
   if (!result) return null;
   return { param, ...result };

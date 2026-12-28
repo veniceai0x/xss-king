@@ -9,7 +9,7 @@ import { scanDomXss, DOM_SOURCE_GROUPS, DOM_SINK_GROUPS } from './modules/dom.js
 import { writeReports } from './modules/report.js';
 import { crawl } from './modules/crawler.js';
 import { normalizeUrl } from './utils/url.js';
-import { configureRequests } from './core/requester.js';
+import { configureRequests, request, importCookies } from './core/requester.js';
 import { extractForms, extractScripts } from './core/parser.js';
 import { setExtraPayloads } from './core/generator.js';
 import { launchBrowser, renderPage, verifyXss, crawlRendered } from './modules/browser.js';
@@ -172,9 +172,24 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
     }
     if (!args.skipDom && probeBodies.length > 0) {
       const extraScripts = [];
+      const knownScriptUrls = new Set(discovered.scripts.map((s) => s.url));
+      const fetchedSrcs = new Set();
       for (const body of probeBodies) {
-        for (const code of extractScripts(body).inline) {
+        const { srcs, inline } = extractScripts(body);
+        for (const code of inline) {
           extraScripts.push({ url: page.url, code });
+        }
+        for (const src of srcs) {
+          let abs;
+          try {
+            abs = new URL(src, page.url).toString();
+          } catch {
+            continue;
+          }
+          if (knownScriptUrls.has(abs) || fetchedSrcs.has(abs)) continue;
+          fetchedSrcs.add(abs);
+          const res = await request(abs);
+          if (res.ok) extraScripts.push({ url: abs, code: res.body });
         }
       }
       if (extraScripts.length > 0) {
@@ -264,6 +279,7 @@ async function main() {
         effective = { ...page, ok: true, status: 200, headers: { 'content-type': 'text/html' }, body: rendered.html };
       }
     }
+    if (browserSession) importCookies(await browserSession.context.cookies());
     const result = await scanPage(effective, args, wordlist, hiddenBudget);
     if (result.hiddenProbed) hiddenBudget--;
     pageResults.push(result);

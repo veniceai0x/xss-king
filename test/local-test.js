@@ -6,15 +6,74 @@ import path from 'node:path';
 import { discoverParams } from '../src/modules/discovery.js';
 import { findHiddenParams } from '../src/modules/hidden.js';
 import { scanParams, scanParam, scanPostForms } from '../src/modules/scanner.js';
-import { extractParamsFromJs } from '../src/core/parser.js';
+import { extractParamsFromJs, extractForms } from '../src/core/parser.js';
 import { scanDomXss } from '../src/modules/dom.js';
 import { writeReports } from '../src/modules/report.js';
 
 let storedComment = '';
 let storedComment2 = '';
+let sessComment = '';
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   res.setHeader('content-type', 'text/html');
+if (u.pathname === '/sess-form') {
+  res.setHeader('set-cookie', 'session=abc123; Path=/');
+  res.end(`<html><body><form action="/sess-submit" method="POST"><input name="comment"></form><div id="out">${sessComment}</div></body></html>`);
+  return;
+}
+if (u.pathname === '/sess-submit') {
+  if (req.method === 'POST') {
+    if (! (req.headers.cookie || '').includes('session=abc123')) {
+      res.statusCode = 403;
+      res.end('no session');
+      return;
+    }
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      sessComment = new URLSearchParams(body).get('comment') || '';
+      res.end('ok');
+    });
+    return;
+  }
+  res.statusCode = 405;
+  res.end('method not allowed');
+  return;
+}
+  if (u.pathname === '/multi') {
+    const q = (u.searchParams.get('q') || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    res.end(`<html><body><h1>Results for '${q}'</h1><form><input name="q" value="${q}"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/csrf-submit') {
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const params = new URLSearchParams(body);
+        if (params.get('csrf') !== 'secret-token') {
+          res.statusCode = 403;
+          res.end('bad csrf');
+          return;
+        }
+        if (! (params.get('email') || '').includes('@')) {
+          res.statusCode = 400;
+          res.end('bad email');
+          return;
+        }
+        storedComment2 = params.get('comment') || '';
+        res.end('ok');
+      });
+      return;
+    }
+    res.statusCode = 405;
+    res.end('method not allowed');
+    return;
+  }
+  if (u.pathname === '/csrf-form') {
+    res.end(`<html><body><form action="/csrf-submit" method="POST"><input type="hidden" name="csrf" value="secret-token"><input type="email" name="email"><input name="comment"></form><div id="out">${storedComment2}</div></body></html>`);
+    return;
+  }
   if (u.pathname === '/stored2-submit') {
     if (req.method === 'POST') {
       let body = '';
@@ -310,6 +369,26 @@ try {
     'stored check must re-fetch the rendered page (pageUrl), not the form action'
   );
   console.log('PASS scanner: stored check re-fetches rendered page, not form action');
+
+  const multiResult = await scanParam(`${base}/multi`, 'q');
+  assert.ok(multiResult && multiResult.vulnerable, 'multi-context reflection should be vulnerable');
+  assert.equal(multiResult.context, 'attribute', 'should detect attribute context from second occurrence, not first html occurrence');
+  console.log('PASS scanner: multi-occurrence reflection checks all contexts');
+
+  const csrfDiscovered = await discoverParams(`${base}/csrf-form`);
+  const csrfForms = extractForms(csrfDiscovered.baseline.body, `${base}/csrf-form`);
+  const csrfForm = csrfForms.find((f) => f.method === 'POST');
+  assert.equal(csrfForm.values.csrf, 'secret-token', 'extractForms should capture hidden input values');
+  const csrfResults = await scanPostForms([{ ...csrfForm, pageUrl: `${base}/csrf-form` }]);
+  assert.ok(csrfResults.some((r) => r && r.stored && r.vulnerable), 'POST scan must preserve CSRF token for valid requests');
+  console.log('PASS scanner: hidden form values (CSRF) preserved in POST requests');
+
+  const sessDiscovered = await discoverParams(`${base}/sess-form`);
+  const sessForms = extractForms(sessDiscovered.baseline.body, `${base}/sess-form`);
+  const sessForm = sessForms.find((f) => f.method === 'POST');
+  const sessResults = await scanPostForms([{ ...sessForm, pageUrl: `${base}/sess-form` }]);
+  assert.ok(sessResults.some((r) => r && r.stored && r.vulnerable), 'cookie jar should maintain session for POST requests');
+  console.log('PASS scanner: cookie jar maintains session across requests');
 
   const { setExtraPayloads, payloadsFor } = await import('../src/core/generator.js');
   setExtraPayloads('html', [`<script>fetch('https://callback.example/x')</script>`]);

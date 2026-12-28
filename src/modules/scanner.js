@@ -13,23 +13,30 @@ function isRawReflection(body, payload) {
   return false;
 }
 
-async function probeAndVerify(send, evidenceUrl, onResponse) {
+async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payloadsFor) {
   const marker = `xkm${Math.random().toString(36).slice(2)}`;
   const probe = await send(marker);
   if (!probe.ok) return null;
   onResponse?.(probe.body);
-  const markerIndex = probe.body.indexOf(marker);
-  if (markerIndex === -1) return null;
-  const context = detectContext(probe.body, markerIndex);
-  for (const payload of payloadsFor(context)) {
-    const res = await send(payload);
-    if (!res.ok) continue;
-    onResponse?.(res.body);
-    if (isRawReflection(res.body, payload)) {
-      return { context, payload, vulnerable: true, url: evidenceUrl(payload) };
+  const indices = [];
+  let idx = probe.body.indexOf(marker);
+  while (idx !== -1 && indices.length < 5) {
+    indices.push(idx);
+    idx = probe.body.indexOf(marker, idx + 1);
+  }
+  if (indices.length === 0) return null;
+  const contexts = [...new Set(indices.map((i) => detectContext(probe.body, i)))];
+  for (const context of contexts) {
+    for (const payload of payloadFn(context)) {
+      const res = await send(payload);
+      if (!res.ok) continue;
+      onResponse?.(res.body);
+      if (isRawReflection(res.body, payload)) {
+        return { context, payload, vulnerable: true, url: evidenceUrl(payload) };
+      }
     }
   }
-  return { context, vulnerable: false, url: evidenceUrl(marker) };
+  return { context: contexts[0], vulnerable: false, url: evidenceUrl(marker) };
 }
 
 export async function scanParam(baseUrl, param, { onResponse } = {}) {
@@ -43,18 +50,27 @@ export async function scanParam(baseUrl, param, { onResponse } = {}) {
 }
 
 export async function scanPostParam(form, field, { onResponse } = {}) {
+  const uniq = `xkm${Math.random().toString(36).slice(2)}`;
+  const uniquePayloads = (list) => list.map((p) => p.replace(/alert\(1\)/g, `alert('${uniq}')`));
   const send = (value) => {
     const data = new URLSearchParams();
-    for (const f of form.fields) data.set(f, f === field ? value : 'test');
+    for (const f of form.fields) {
+      let fallback = 'test';
+      if (form.types?.[f] === 'email') fallback = 'test@example.com';
+      const pattern = form.patterns?.[f] || '';
+      if (pattern.includes('http')) fallback = 'https://example.com';
+      else if (pattern.includes('@')) fallback = 'test@example.com';
+      data.set(f, f === field ? value : (form.values?.[f] ?? fallback));
+    }
     return request(form.action, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: data.toString(),
     });
   };
-  const result = await probeAndVerify(send, () => `${form.action} (POST field: ${field})`, onResponse);
+  const result = await probeAndVerify(send, () => `${form.action} (POST field: ${field})`, onResponse, (ctx) => uniquePayloads(payloadsFor(ctx)));
 
-  for (const payload of payloadsFor('html').slice(0, 2)) {
+  for (const payload of uniquePayloads(payloadsFor('html').slice(0, 2))) {
     const submit = await send(payload);
     if (!submit.ok) continue;
     onResponse?.(submit.body);

@@ -34,7 +34,22 @@ export function extractForms(html, baseUrl) {
         [...block.matchAll(/<(?:input|select|textarea)[^>]*\bname\s*=\s*["']?([^\s"'>]+)/gi)].map((x) => x[1])
       ),
     ];
-    if (fields.length > 0) forms.push({ action, method, fields });
+    const values = {};
+    const types = {};
+    const patterns = {};
+    for (const m of block.matchAll(/<(?:input|select)\b[^>]*>/gi)) {
+      const nameM = m[0].match(/\bname\s*=\s*["']?([^\s"'>]+)/i);
+      const valM = m[0].match(/\bvalue\s*=\s*["']?([^"'\s>]*)/i);
+      const typeM = m[0].match(/\btype\s*=\s*["']?([^\s"'>]+)/i);
+      const patM = m[0].match(/\bpattern\s*=\s*["']([^"']*)["']/i);
+      if (nameM && valM) values[nameM[1]] = valM[1];
+      if (nameM && typeM) types[nameM[1]] = typeM[1].toLowerCase();
+      if (nameM && patM) patterns[nameM[1]] = patM[1];
+    }
+    for (const m of block.matchAll(/<textarea\b[^>]*\bname\s*=\s*["']?([^\s"'>]+)[^>]*>([\s\S]*?)<\/textarea>/gi)) {
+      values[m[1]] = m[2];
+    }
+    if (fields.length > 0) forms.push({ action, method, fields, values, types, patterns });
   }
   return forms;
 }

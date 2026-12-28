@@ -21,6 +21,8 @@ const SINK_GROUPS = {
   ],
   code: [
     { name: 'eval', re: /\beval\(\s*([^)]+)\)/g },
+    { name: '$parse', re: /\$parse\(\s*([^)]+)\)/g },
+    { name: '$eval', re: /\$eval\(\s*([^)]+)\)/g },
     { name: 'Function', re: /\bnew\s+Function\(\s*([^)]+)\)/g },
     { name: 'setTimeout/string', re: /\bset(?:Timeout|Interval)\(\s*([^,;)]+)/g, skipIf: /=>|^\s*function|^\s*\(/ },
   ],
@@ -36,6 +38,8 @@ const SINK_GROUPS = {
   jquery: [
     { name: 'jQuery.html', re: /\.html\(\s*([^)]+)\)/g },
     { name: 'jQuery.append', re: /\.(?:append|prepend)\(\s*([^)]+)\)/g },
+    { name: 'jQuery.attr', re: /\.attr\(\s*['"](?:href|src|action|formaction)['"]\s*,\s*([^)]+)\)/g },
+    { name: 'jQuery.selector', re: /\$\(\s*([^)'"\s][^)]*)\)/g },
   ],
 };
 
@@ -47,7 +51,7 @@ function containsVar(text, v) {
   return new RegExp(`\\b${escapeRegExp(v)}\\b`).test(text);
 }
 
-function findTaintedVars(js, groups) {
+function findTaintedVars(js, groups, paramNames = []) {
   const tainted = new Map();
   const sourceRegex = [...groups].filter((g) => GROUP_SOURCES[g]).map((g) => GROUP_SOURCES[g]).join('|');
   const sourceRe = sourceRegex ? new RegExp(sourceRegex) : null;
@@ -105,6 +109,12 @@ function findTaintedVars(js, groups) {
       for (const m of js.matchAll(re)) {
         tainted.set(m[1], 'postMessage event');
       }
+    }
+  }
+  for (const pname of paramNames) {
+    const nameRe = new RegExp(`(?:var\\s+|let\\s+|const\\s+)?([A-Za-z_$][\\w$]*)\\s*=\\s*['"]${escapeRegExp(pname)}['"]`, 'g');
+    for (const m of js.matchAll(nameRe)) {
+      tainted.set(m[1], `paramName:${pname}`);
     }
   }
   const taintedFunctions = new Set();
@@ -240,9 +250,10 @@ export function scanDomXss(scripts, options = {}) {
   for (const s of scripts) {
     const minified = isMinified(s.code);
     if (minified && !includeMinified) continue;
-    const { tainted, sourceRe } = findTaintedVars(s.code, groups);
+    const { tainted, sourceRe } = findTaintedVars(s.code, groups, options.paramNames || []);
     for (const f of findDangerousSinks(s.code, tainted, sourceRe, sinkPatterns)) {
-      findings.push({ ...f, script: s.url, confidence: minified ? 'low' : 'high' });
+      const lowConfidence = minified || f.source.includes('postMessage');
+      findings.push({ ...f, script: s.url, confidence: lowConfidence ? 'low' : 'high' });
     }
   }
   return findings;

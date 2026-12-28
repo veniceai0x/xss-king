@@ -1,18 +1,134 @@
 import http from 'node:http';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { discoverParams } from '../src/modules/discovery.js';
 import { findHiddenParams } from '../src/modules/hidden.js';
-import { scanParams, scanParam } from '../src/modules/scanner.js';
-import { extractParamsFromJs } from '../src/core/parser.js';
+import { scanParams, scanParam, scanPostForms, scanParamNames } from '../src/modules/scanner.js';
+import { extractParamsFromJs, extractForms } from '../src/core/parser.js';
 import { scanDomXss } from '../src/modules/dom.js';
 import { writeReports } from '../src/modules/report.js';
 
+let storedComment = '';
+let storedComment2 = '';
+let sessComment = '';
+const uploaded = new Map();
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   res.setHeader('content-type', 'text/html');
+if (u.pathname === '/sess-form') {
+  res.setHeader('set-cookie', 'session=abc123; Path=/');
+  res.end(`<html><body><form action="/sess-submit" method="POST"><input name="comment"></form><div id="out">${sessComment}</div></body></html>`);
+  return;
+}
+if (u.pathname === '/sess-submit') {
+  if (req.method === 'POST') {
+    if (! (req.headers.cookie || '').includes('session=abc123')) {
+      res.statusCode = 403;
+      res.end('no session');
+      return;
+    }
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      sessComment = new URLSearchParams(body).get('comment') || '';
+      res.end('ok');
+    });
+    return;
+  }
+  res.statusCode = 405;
+  res.end('method not allowed');
+  return;
+}
+  if (u.pathname === '/getform') {
+    res.end(`<html><body><form action="/getform-target" method="GET"><input name="q"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/getform-target') {
+    const q = u.searchParams.get('q') || '';
+    res.end(`<html><body><p>Hello ${q}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/double') {
+    const raw = u.searchParams.get('name') || '';
+    const filtered = raw.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    res.end(`<html><body><p>Hello ${decodeURIComponent(filtered)}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/nameinj') {
+    const blocks = [...u.searchParams.entries()]
+      .map(([k, v]) => `var key = '${k}'; $scope.query[key] = '${v}'; $scope.value = $parse(key)($scope.query);`)
+      .join('\n');
+    res.end(`<html><body><script>angular.module('labApp', []).controller('vulnCtrl',function($scope, $parse) { $scope.query = {}; ${blocks} });</script><h1 ng-controller=vulnCtrl>{{value}}</h1><form><input name="search"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/multi') {
+    const q = (u.searchParams.get('q') || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    res.end(`<html><body><h1>Results for '${q}'</h1><form><input name="q" value="${q}"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/csrf-submit') {
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const params = new URLSearchParams(body);
+        if (params.get('csrf') !== 'secret-token') {
+          res.statusCode = 403;
+          res.end('bad csrf');
+          return;
+        }
+        if (! (params.get('email') || '').includes('@')) {
+          res.statusCode = 400;
+          res.end('bad email');
+          return;
+        }
+        storedComment2 = params.get('comment') || '';
+        res.end('ok');
+      });
+      return;
+    }
+    res.statusCode = 405;
+    res.end('method not allowed');
+    return;
+  }
+  if (u.pathname === '/csrf-form') {
+    res.end(`<html><body><form action="/csrf-submit" method="POST"><input type="hidden" name="csrf" value="secret-token"><input type="email" name="email"><input name="comment"></form><div id="out">${storedComment2}</div></body></html>`);
+    return;
+  }
+  if (u.pathname === '/stored2-submit') {
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        storedComment2 = new URLSearchParams(body).get('comment') || '';
+        res.end('ok');
+      });
+      return;
+    }
+    res.statusCode = 405;
+    res.end('method not allowed');
+    return;
+  }
+  if (u.pathname === '/stored2') {
+    res.end(`<html><body><form action="/stored2-submit" method="POST"><input name="comment"></form><div id="out">${storedComment2}</div></body></html>`);
+    return;
+  }
+  if (u.pathname === '/stored') {
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        storedComment = new URLSearchParams(body).get('comment') || '';
+        res.end('<html><body>stored</body></html>');
+      });
+      return;
+    }
+    res.end(`<html><body><form method="POST"><input name="comment"></form><div id="out">${storedComment}</div></body></html>`);
+    return;
+  }
   if (u.pathname === '/app.js') {
     res.setHeader('content-type', 'application/javascript');
     res.end(`const uid = new URLSearchParams(location.search).get('uid');\nfetch('/api?ref=' + uid);\n`);
@@ -86,6 +202,8 @@ var combined = h + 'suffix';
 document.getElementById('w').innerHTML = combined;
 var cb = location.hash;
 document.getElementById('v').setAttribute('onmouseover', cb);
+$('.back').attr('href', location.search);
+$(location.hash);
 eval(window.name);
 </script>
 </body></html>`);
@@ -121,6 +239,70 @@ document.getElementById('y').innerHTML = \`<code>\${stored}</code>\`;
   if (u.pathname === '/panel') {
     const secret = u.searchParams.get('secret');
     res.end(`<html><body><h1>Panel</h1>${secret ? `<p>Secret area: ${secret}</p>` : ''}</body></html>`);
+    return;
+  }
+  if (u.pathname === '/sig-form') {
+    res.end(`<html><body><script>function hex_sha256(s){return s;}</script><form action="/sig-target" method="GET"><input type="text" name="name"><input type="hidden" name="sig"><input type="submit"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/sig-target') {
+    const name = u.searchParams.get('name') || '';
+    const sig = u.searchParams.get('sig') || '';
+    const expected = createHash('sha256').update(`name=${encodeURIComponent(name)}`).digest('hex');
+    if (sig !== expected) {
+      res.end('<html><body><p>Invalid signature</p></body></html>');
+      return;
+    }
+    res.end(`<html><body><p>Hello ${name}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/overlong') {
+    const m = req.url.match(/[?&]name=([^&]*)/);
+    let val = m ? m[1] : '';
+    val = val.replace(/%C0%BC/gi, '\u0001').replace(/%C0%BE/gi, '\u0002')
+      .replace(/%C0%BB/gi, '\u0003').replace(/%C0%BD/gi, '\u0004')
+      .replace(/%C0%A8/gi, '\u0005').replace(/%C0%A9/gi, '\u0006').replace(/%C0%A0/gi, '\u0007');
+    try { val = decodeURIComponent(val); } catch {}
+    val = val.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    val = val.replace(/\u0001/g, '<').replace(/\u0002/g, '>').replace(/\u0003/g, '{').replace(/\u0004/g, '}')
+      .replace(/\u0005/g, '(').replace(/\u0006/g, ')').replace(/\u0007/g, '`');
+    res.end(`<html><body><p>Hello ${val}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/upload-form') {
+    res.end(`<html><body><form action="/upload-target" method="post" enctype="multipart/form-data"><input type="file" name="file"><input type="submit"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/upload-target') {
+    if (req.method !== 'POST') { res.statusCode = 405; res.end('method not allowed'); return; }
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const head = body.subarray(0, 2000).toString('latin1');
+      const fn = head.match(/filename="([^"]*)"/);
+      const filename = fn ? fn[1] : 'x';
+      const ext = filename.split('.').pop().toLowerCase();
+      if (ext === 'html' || ext === 'txt') {
+        res.end('<html><body><p>File not allowed</p></body></html>');
+        return;
+      }
+      const saved = filename.includes('\0') ? filename.split('\0')[0] : filename;
+      const start = body.indexOf('\r\n\r\n');
+      const end = body.lastIndexOf('\r\n--');
+      uploaded.set(saved, body.subarray(start + 4, end));
+      res.end(`<html><body><p>File uploaded: <a href="/upload/${encodeURIComponent(saved)}">${saved}</a></p></body></html>`);
+    });
+    return;
+  }
+  if (u.pathname.startsWith('/upload/')) {
+    const name = decodeURIComponent(u.pathname.slice('/upload/'.length));
+    const content = uploaded.get(name);
+    if (!content) { res.statusCode = 404; res.end('not found'); return; }
+    const ext = name.split('.').pop().toLowerCase();
+    const types = { svg: 'image/svg+xml', html: 'text/html', js: 'text/javascript', png: 'image/png', txt: 'text/plain', jpg: 'image/jpeg' };
+    res.setHeader('content-type', types[ext] || 'application/octet-stream');
+    res.end(content);
     return;
   }
   res.statusCode = 404;
@@ -210,6 +392,9 @@ try {
   assert.ok(moreFindings.some((f) => f.variable === 'ua' && f.source.includes('userAgent')), 'navigator.userAgent source');
   assert.ok(moreFindings.some((f) => f.variable === 't' && f.source.includes('document.title')), 'document.title source');
   assert.ok(moreFindings.some((f) => f.variable === 'e' && f.source.includes('postMessage')), 'postMessage source');
+  assert.ok(moreFindings.some((f) => f.variable === 'e' && f.confidence === 'low'), 'postMessage findings are low confidence');
+  assert.ok(moreFindings.some((f) => f.sink === 'jQuery.attr'), 'jQuery.attr sink');
+  assert.ok(moreFindings.some((f) => f.sink === 'jQuery.selector'), 'jQuery.selector sink');
   assert.ok(moreFindings.some((f) => f.variable === 'combined'), 'expression-level taint propagation');
   assert.ok(moreFindings.some((f) => f.sink === 'setAttribute' && f.variable === 'cb'), 'setAttribute event handler sink');
   assert.ok(moreFindings.some((f) => f.sink === 'eval' && f.source.includes('window.name')), 'window.name to eval sink');
@@ -262,10 +447,104 @@ try {
     await rm(reportDir, { recursive: true, force: true });
   }
 
-  const { setExtraPayloads, payloadsFor } = await import('../src/core/generator.js');
+  const storedForms = await scanPostForms([{ action: `${base}/stored`, method: 'POST', fields: ['comment'] }]);
+  assert.ok(storedForms.some((r) => r && r.stored && r.vulnerable), 'stored XSS via POST should be detected after re-fetch');
+  console.log('PASS scanner: stored XSS detection via POST re-fetch');
+
+  const gapForms = await scanPostForms([{ action: `${base}/stored2-submit`, method: 'POST', fields: ['comment'], pageUrl: `${base}/stored2` }]);
+  assert.ok(
+    gapForms.some((r) => r && r.stored && r.vulnerable && r.url === `${base}/stored2`),
+    'stored check must re-fetch the rendered page (pageUrl), not the form action'
+  );
+  console.log('PASS scanner: stored check re-fetches rendered page, not form action');
+
+  const multiResult = await scanParam(`${base}/multi`, 'q');
+  assert.ok(multiResult && multiResult.vulnerable, 'multi-context reflection should be vulnerable');
+  assert.equal(multiResult.context, 'attribute', 'should detect attribute context from second occurrence, not first html occurrence');
+  console.log('PASS scanner: multi-occurrence reflection checks all contexts');
+
+  const csrfDiscovered = await discoverParams(`${base}/csrf-form`);
+  const csrfForms = extractForms(csrfDiscovered.baseline.body, `${base}/csrf-form`);
+  const csrfForm = csrfForms.find((f) => f.method === 'POST');
+  assert.equal(csrfForm.values.csrf, 'secret-token', 'extractForms should capture hidden input values');
+  const csrfResults = await scanPostForms([{ ...csrfForm, pageUrl: `${base}/csrf-form` }]);
+  assert.ok(csrfResults.some((r) => r && r.stored && r.vulnerable), 'POST scan must preserve CSRF token for valid requests');
+  console.log('PASS scanner: hidden form values (CSRF) preserved in POST requests');
+
+  const sessDiscovered = await discoverParams(`${base}/sess-form`);
+  const sessForms = extractForms(sessDiscovered.baseline.body, `${base}/sess-form`);
+  const sessForm = sessForms.find((f) => f.method === 'POST');
+  const sessResults = await scanPostForms([{ ...sessForm, pageUrl: `${base}/sess-form` }]);
+  assert.ok(sessResults.some((r) => r && r.stored && r.vulnerable), 'cookie jar should maintain session for POST requests');
+  console.log('PASS scanner: cookie jar maintains session across requests');
+
+  const gfDiscovered = await discoverParams(`${base}/getform`);
+  const gfForms = extractForms(gfDiscovered.baseline.body, `${base}/getform`);
+  const gfForm = gfForms.find((f) => f.method === 'GET');
+  const gfResults = await scanParams(gfForm.action, gfForm.fields);
+  assert.ok(gfResults.some((r) => r && r.vulnerable), 'GET form action scanning should find reflected XSS');
+  console.log('PASS scanner: GET form action scanning');
+
+  const doubleResult = await scanParam(`${base}/double`, 'name');
+  assert.ok(doubleResult && doubleResult.vulnerable && doubleResult.doubleEncoded, 'double-encode bypass should be detected');
+  console.log('PASS scanner: double-encode bypass detection');
+
+  const nameResults = await scanParamNames(`${base}/nameinj`, ['search']);
+  assert.ok(nameResults.some((r) => r.vulnerable && r.viaName), 'param-name injection should be detected');
+  console.log('PASS scanner: param-name injection scanning');
+
+  const nameScripts = [{ url: 'http://x/nameinj.js', code: `var key = 'search'; $scope.value = $parse(key)($scope.query);` }];
+  const nameFindings = scanDomXss(nameScripts, { paramNames: ['search'] });
+  assert.ok(nameFindings.some((f) => f.sink === '$parse' && f.source === 'paramName:search'), 'param name flowing into $parse should be flagged');
+  console.log('PASS dom: param-name to $parse taint detection');
+
+  const { setExtraPayloads, payloadsFor, overlongEncode } = await import('../src/core/generator.js');
   setExtraPayloads('html', [`<script>fetch('https://callback.example/x')</script>`]);
   assert.ok(payloadsFor('html').some((p) => p.includes('callback.example')), 'extra blind payloads included');
   console.log('PASS generator: extra blind payloads');
+
+  assert.equal(overlongEncode('<script>alert(1)</script>'), '%C0%BCscript%C0%BEalert%C0%A81%C0%A9%C0%BC%2Fscript%C0%BE');
+  console.log('PASS generator: overlong UTF-8 encoder');
+
+  const overlongResult = await scanParam(`${base}/overlong`, 'name');
+  assert.ok(overlongResult && overlongResult.vulnerable, 'overlong UTF-8 bypass should be detected');
+  assert.ok(overlongResult.candidates.some((c) => c.overlong), 'overlong candidate should be present');
+  console.log('PASS scanner: overlong UTF-8 bypass detection');
+
+  const { findFileForms, auditUploads } = await import('../src/modules/upload.js');
+  const upDiscovered = await discoverParams(`${base}/upload-form`);
+  const upForms = findFileForms(upDiscovered.baseline.body, `${base}/upload-form`);
+  assert.equal(upForms.length, 1, 'file upload form should be found');
+  const audit = await auditUploads(upForms[0]);
+  assert.ok(audit.accepted.some((a) => a.filename === 'xkm.svg'), 'SVG upload should be accepted');
+  assert.ok(!audit.accepted.some((a) => a.filename === 'xkm.html'), 'HTML upload should be blocked');
+  assert.ok(audit.executable.some((e) => e.filename === 'xkm.svg' && e.contentType.includes('svg')), 'SVG served as image/svg+xml should be flagged executable');
+  assert.ok(audit.executable.some((e) => e.filename.includes('\0') && e.contentType.includes('html')), 'null-byte filename bypass should be flagged executable');
+  console.log('PASS uploads: audit detects executable SVG and null-byte uploads');
+
+  const { parseCSP, detectPageCSP, scriptPolicySummary, detectServerError } = await import('../src/modules/csp.js');
+  const csp1 = parseCSP("default-src https://x.hacky.uk/static/; img-src https://hacky.uk/; style-src 'unsafe-inline';");
+  assert.equal(csp1.inlineScriptsAllowed, false, 'inline scripts should be blocked without unsafe-inline in script directives');
+  assert.ok(csp1.externalScriptHosts.includes('https://x.hacky.uk/static/'), 'external script host should be parsed');
+  const csp2 = parseCSP("default-src 'self'; script-src 'unsafe-inline' data:");
+  assert.equal(csp2.inlineScriptsAllowed, true, 'unsafe-inline should allow inline scripts');
+  assert.equal(csp2.dataScriptsAllowed, true, 'data: should be allowed for scripts');
+  const metaCsp = detectPageCSP('<html><head><meta http-equiv="Content-Security-Policy" content="default-src https://x/static/"></head><body></body></html>', {});
+  assert.equal(metaCsp.length, 1, 'meta CSP should be detected');
+  assert.equal(metaCsp[0].source, 'meta');
+  assert.ok(scriptPolicySummary(metaCsp).includes('inline BLOCKED'), 'policy summary should report inline blocked');
+  assert.ok(detectServerError('freemarker.core.InvalidReferenceException: boom'), 'FreeMarker error should be detected');
+  assert.equal(detectServerError('<html><body>hello</body></html>'), null, 'normal page should not trigger error detection');
+  console.log('PASS csp: policy parsing, meta detection, server error disclosure');
+
+  const { detectSignedForms, forgeAndScan } = await import('../src/modules/signature.js');
+  const sigDiscovered = await discoverParams(`${base}/sig-form`);
+  const signedForms = detectSignedForms(sigDiscovered.baseline.body, `${base}/sig-form`);
+  assert.equal(signedForms.length, 1, 'signed form should be detected');
+  assert.equal(signedForms[0].sigField, 'sig');
+  const forged = await forgeAndScan(signedForms[0]);
+  assert.ok(forged.some((r) => r.vulnerable && r.viaSignature), 'forged signature should yield reflected XSS');
+  console.log('PASS signature: client-side signature forging detects reflected XSS');
 
   console.log('\nAll tests passed.');
 } finally {

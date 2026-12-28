@@ -1,7 +1,7 @@
 {
   "name": "xss-king",
-  "version": "0.1.0",
-  "description": "Advanced XSS scanning tool with automatic parameter discovery, hidden parameter detection, and context-aware payload generation",
+  "version": "0.2.0",
+  "description": "Advanced XSS scanning tool: parameter discovery, hidden params, DOM XSS, upload audits, signature forging, CSP awareness, and headless-browser verification",
   "type": "module",
   "main": "src/cli.js",
   "bin": {

@@ -120,6 +120,26 @@ node test/flags-test.js      # CLI flag validation
 node test/browser-test.js    # browser verification (skips gracefully without Playwright)
 ```
 
+## Troubleshooting
+
+**`BEWARE: your OS is not officially supported by Playwright; downloading fallback build for …`**
+This is a **warning, not an error** — the fallback browser build normally works fine. It appears when Playwright can't recognize your OS from `/etc/os-release`. On supported systems (Debian 12/13, Ubuntu 22.04/24.04) with a readable os-release, no warning appears. Verify with:
+
+```bash
+npx playwright install chromium   # should complete with no BEWARE lines
+```
+
+**Browser fails to launch / missing shared libraries**
+```bash
+npx playwright install-deps chromium   # needs sudo (apt)
+npx playwright install chromium
+```
+
+**TLS-intercepting proxy in browser mode**
+```bash
+export XSS_KING_BROWSER_IGNORE_CERT=1
+```
+
 ## Limitations
 
 - Verification confirms execution; absence of execution does **not** prove absence of XSS (CSP, filters, or context may block payloads).

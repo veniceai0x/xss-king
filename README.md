@@ -136,12 +136,24 @@ Console output is colorized in a terminal (green = verified, yellow = candidates
 
 **Browser-verified triage:** when `--browser` is used, every reflection candidate is execution-tested. Findings that fail all candidates are demoted to *excluded* and no longer counted as vulnerable. The final summary reports `verified / open / excluded` counts. Use `--verified-only` to display and report **only confirmed findings**.
 
+## Benchmark
+
+```bash
+npm run benchmark -- --output /tmp/xss-king-benchmark.json
+npm run test:benchmark
+```
+
+The benchmark starts a loopback-only set of labeled fixtures covering reflected GET, encoded GET, reflected POST, encoded POST, unrelated dialogs, and hidden-parameter noise. It uses browser-verified findings for precision, recall, F1, false-positive rate, and input-discovery coverage, and reports candidates, exclusions, requests, and runtime separately. The default profile uses `--verify-repeats 1`, `--skip-hidden`, `--skip-dom`, `--no-crawl`, and `--max-params 10` for repeatable runtime.
+
+This is a small regression suite, not proof of superiority over another scanner. Cross-scanner comparisons require the same labeled corpus, request/time budgets, configuration, and output adapters for each tool.
+
 ## Testing
 
 ```bash
 node test/local-test.js      # HTTP scanner, forms/APIs, hidden params, uploads, signatures, CSP
 node test/flags-test.js      # CLI flag validation
 node test/browser-test.js    # browser verification (skips gracefully without Playwright)
+node test/benchmark-test.js  # benchmark metric calculation
 ```
 
 ## Troubleshooting

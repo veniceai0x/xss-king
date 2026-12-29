@@ -63,6 +63,18 @@ const server = http.createServer((req, res) => {
     res.end('<html><body><script>alert(1)</script><p>Noisy page</p></body></html>');
     return;
   }
+  if (u.pathname === '/noisy-form-page') {
+    res.end(`<html><body><form action="/noisy-form-target" method="post"><input name="comment"><input type="submit"></form></body></html>`);
+    return;
+  }
+  if (u.pathname === '/noisy-form-target') {
+    if (req.method !== 'POST') { res.statusCode = 405; res.end('method not allowed'); return; }
+    req.on('data', () => {});
+    req.on('end', () => {
+      res.end('<html><body><script>alert(1)</script><p>Noisy form result</p></body></html>');
+    });
+    return;
+  }
   if (u.pathname === '/form-page') {
     res.end(`<html><body><form action="/form-target" method="post"><input name="comment"><input type="submit"></form></body></html>`);
     return;
@@ -179,6 +191,15 @@ try {
   });
   assert.equal(formResult.fired, true, 'form submission with payload should execute alert');
   console.log('PASS browser: form submission testing verifies execution');
+
+  const noisyFormResult = await submitFormAndVerify(session.context, {
+    pageUrl: `${base}/noisy-form-page`,
+    formAction: `${base}/noisy-form-target`,
+    fieldName: 'comment',
+    payload: '<script>alert(2)</script>',
+  });
+  assert.equal(noisyFormResult.fired, false, 'an unrelated dialog must not verify a form payload by default');
+  console.log('PASS browser: form verification requires a matching canary by default');
 
   const r = await run([`${base}/search?q=test`, '--browser', '--skip-hidden', '--no-report']);
   assert.equal(r.code, 0, r.out);

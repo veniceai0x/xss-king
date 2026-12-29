@@ -142,15 +142,16 @@ export async function verifyXssWithEvidence(context, url, {
   };
 }
 
-export async function submitFormAndVerify(context, { pageUrl, formAction, fieldName, payload, timeout = 15000, expected = null }) {
+export async function submitFormAndVerify(context, { pageUrl, formAction, fieldName, payload, timeout = 15000, expected }) {
+  const expectedCanary = expected === undefined ? payloadCanary(payload) : expected;
   const page = await context.newPage();
   const dialogs = [];
   let fired = false;
   let submitStarted = false;
   page.on('dialog', async (dialog) => {
     const message = dialog.message();
-    const matched = expected === null || message.includes(expected);
-    dialogs.push({ type: dialog.type(), message: expected !== null && matched ? message : null, matched });
+    const matched = expectedCanary !== null && message.includes(expectedCanary);
+    dialogs.push({ type: dialog.type(), message: matched ? message : null, matched });
     if (submitStarted && matched) fired = true;
     await dialog.dismiss();
   });

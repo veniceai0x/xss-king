@@ -141,7 +141,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
   const serverError = detectServerError(discovered.baseline.body);
   if (serverError) console.log(`[!] Server error disclosed: ${serverError.type} - ${serverError.hint}`);
   const paramNames = [...discovered.htmlParams, ...discovered.jsParams];
-  const forms = extractForms(discovered.baseline.body, page.url).map((form) => ({ ...form, pageUrl: page.url }));
+  const forms = (discovered.forms || extractForms(discovered.baseline.body, page.url)).map((form) => ({ ...form, pageUrl: page.url }));
 
   let domFindings = [];
   if (!args.skipDom) {
@@ -468,7 +468,7 @@ async function main() {
           if (res.fired) {
             console.log(`${c.green('[+]')} ${c.green(`VERIFIED via browser form submission: param="${field}" payload=${payload}`)}`);
             console.log(`    ${res.url}`);
-            allReflected.push({
+            const finding = {
               param: field,
               vulnerable: true,
               verified: true,
@@ -476,13 +476,26 @@ async function main() {
               payload,
               canary,
               url: res.url,
+              form: form.action,
+              pageUrl: form.pageUrl,
               formSubmit: true,
               method: form.method,
               verification: {
                 expected: canary,
                 attempts: [{ kind: 'form-submit', fired: res.fired, dialogs: res.dialogs, url: res.url, ...(res.error ? { error: res.error } : {}) }],
               },
-            });
+            };
+            for (const existing of allReflected) {
+              if (!existing.verified && existing.param === field && existing.method === form.method &&
+                  (existing.form === form.action || existing.url === form.action)) {
+                existing.excluded = true;
+                existing.vulnerable = false;
+                existing.supersededBy = res.url;
+              }
+            }
+            allReflected.push(finding);
+            const pageResult = pageResults.find((page) => page.url === form.pageUrl);
+            if (pageResult) pageResult.scanResults.push(finding);
             done = true;
             break;
           }
@@ -544,6 +557,10 @@ async function main() {
           hidden: r.hiddenFindings,
         },
         apis: (r.discovered.apis || []).map((api) => ({ method: api.method, url: api.url, fields: api.fields })),
+        inputSources: {
+          get: r.discovered.getParams || [],
+          body: r.discovered.bodyParams || [],
+        },
         reflectedXss: args.verifiedOnly ? r.scanResults.filter((x) => x.verified) : r.scanResults,
       })),
       domXss: allDomFindings,

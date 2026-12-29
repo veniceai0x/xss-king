@@ -147,6 +147,33 @@ export function extractParamsFromJs(js) {
   return [...params];
 }
 
+export function extractParamsFromJsBySource(js) {
+  const query = new Set();
+  const body = new Set();
+  const collect = (regex, target) => {
+    for (const match of js.matchAll(regex)) target.add(match[1]);
+  };
+  collect(/\breq\.query\.([A-Za-z_][\w-]*)/g, query);
+  collect(/\breq\.query\[['"]([A-Za-z_][\w-]*)['"]\]/g, query);
+  collect(/\$_(?:GET|REQUEST)\[['"]([A-Za-z_][\w-]*)['"]\]/g, query);
+  collect(/\$_(?:POST|REQUEST)\[['"]([A-Za-z_][\w-]*)['"]\]/g, body);
+  collect(/\breq\.body\.([A-Za-z_][\w-]*)/g, body);
+  collect(/\breq\.body\[['"]([A-Za-z_][\w-]*)['"]\]/g, body);
+  collect(/searchParams\.get\(['"]([A-Za-z_][\w-]*)['"]\)/g, query);
+  collect(/new\s+URLSearchParams\([^)]*\)\.get\(\s*['"]([A-Za-z_][\w-]*)['"]/g, query);
+  collect(/getParameterByName\(['"]([A-Za-z_][\w-]*)['"]\)/g, query);
+  collect(/['"`][^'"`\n]*[?&]([A-Za-z_][\w-]{1,})=/g, query);
+  const searchParamVars = new Set();
+  for (const match of js.matchAll(/([A-Za-z_$][\w$]*)\s*=\s*new\s+URLSearchParams/g)) {
+    searchParamVars.add(match[1]);
+  }
+  for (const variable of searchParamVars) {
+    const regex = new RegExp(`\\b${variable}\\.get\\(\\s*['"]([A-Za-z_][\\w-]*)['"]`, 'g');
+    collect(regex, query);
+  }
+  return { query: [...query], body: [...body] };
+}
+
 function callSnippet(js, start) {
   let depth = 0;
   let quote = null;

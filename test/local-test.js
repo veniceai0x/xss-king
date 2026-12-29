@@ -44,6 +44,15 @@ if (u.pathname === '/sess-submit') {
   res.end('method not allowed');
   return;
 }
+  if (u.pathname === '/shared-inputs') {
+    res.end(`<html><body>
+      <input name="q">
+      <form method="POST" action="/shared-post"><input name="q"><input name="bodyOnly"></form>
+      <form method="GET" action="/shared-get"><input name="getOnly"></form>
+      <script>req.query.sharedJs; req.body.bodyJs;</script>
+    </body></html>`);
+    return;
+  }
   if (u.pathname === '/api-page') {
     res.end('<html><body><script src="/api.js"></script></body></html>');
     return;
@@ -461,6 +470,7 @@ try {
   console.log('PASS api: content-type and body-format preservation');
 
   const scanTargets = getScanParams({
+    getParams: ['q', 'apiGet'],
     htmlParams: ['comment', 'q', 'apiBody', 'apiGet'],
     jsParams: [],
     apis: [
@@ -474,7 +484,12 @@ try {
   assert.ok(!scanTargets.includes('comment'), 'POST-only fields must not be sent as GET params');
   assert.ok(!scanTargets.includes('apiBody'), 'JSON-body-only fields must not be sent as page GET params');
   assert.ok(scanTargets.includes('q') && scanTargets.includes('apiGet'), 'GET inputs should remain in scan targets');
-  console.log('PASS discovery: GET and body-only input separation');
+  const sharedDiscovered = await discoverParams(`${base}/shared-inputs`);
+  const sharedTargets = getScanParams(sharedDiscovered, `${base}/shared-inputs`, sharedDiscovered.forms);
+  assert.ok(sharedTargets.includes('q'), 'shared GET/POST names must retain the independent GET input');
+  assert.ok(sharedTargets.includes('getOnly') && sharedTargets.includes('sharedJs'), 'GET form and JavaScript query sources should be retained');
+  assert.ok(!sharedTargets.includes('bodyOnly') && !sharedTargets.includes('bodyJs'), 'body-only sources must stay out of GET scanning');
+  console.log('PASS discovery: source-aware GET and body-only input separation');
 
   const results = await scanParams(`${base}/search`, ['q']);
   const q = results.find((r) => r.param === 'q');

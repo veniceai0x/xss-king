@@ -1,14 +1,16 @@
 {
   "name": "xss-king",
-  "version": "0.4.0",
-  "description": "Advanced XSS scanning tool: parameter discovery, context-validated payload variants, canary-based browser verification, DOM taint analysis, filter fingerprinting, upload audits, signature forging, and CSP awareness",
+  "version": "0.5.0",
+  "description": "Advanced XSS scanning tool: complete form/API input discovery, encoding-aware requests, canary-based browser verification, DOM taint analysis, filter fingerprinting, and evidence reports",
   "type": "module",
   "main": "src/cli.js",
   "bin": {
     "xss-king": "src/cli.js"
   },
   "scripts": {
-    "start": "node src/cli.js"
+    "start": "node src/cli.js",
+    "benchmark": "node bench/run.js",
+    "test:benchmark": "node test/benchmark-test.js"
   },
   "engines": {
     "node": ">=18"

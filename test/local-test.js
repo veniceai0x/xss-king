@@ -4,17 +4,19 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { discoverParams } from '../src/modules/discovery.js';
+import { discoverParams, getScanParams } from '../src/modules/discovery.js';
 import { findHiddenParams } from '../src/modules/hidden.js';
-import { scanParams, scanParam, scanPostForms, scanParamNames } from '../src/modules/scanner.js';
-import { extractParamsFromJs, extractForms } from '../src/core/parser.js';
+import { scanParams, scanParam, scanPostParam, scanPostForms, scanParamNames, scanApis } from '../src/modules/scanner.js';
+import { extractParamsFromJs, extractForms, extractApiCalls } from '../src/core/parser.js';
 import { scanDomXss } from '../src/modules/dom.js';
 import { writeReports } from '../src/modules/report.js';
+import { buildRawUrl } from '../src/core/requester.js';
 
 let storedComment = '';
 let storedComment2 = '';
 let sessComment = '';
 const uploaded = new Map();
+const capturedRequests = {};
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   res.setHeader('content-type', 'text/html');
@@ -42,6 +44,107 @@ if (u.pathname === '/sess-submit') {
   res.end('method not allowed');
   return;
 }
+  if (u.pathname === '/shared-inputs') {
+    res.end(`<html><body>
+      <input name="q">
+      <form method="POST" action="/shared-post"><input name="q"><input name="bodyOnly"></form>
+      <form method="GET" action="/shared-get"><input name="getOnly"></form>
+      <script>req.query.sharedJs; req.body.bodyJs;</script>
+    </body></html>`);
+    return;
+  }
+  if (u.pathname === '/api-page') {
+    res.end('<html><body><script src="/api.js"></script></body></html>');
+    return;
+  }
+  if (u.pathname === '/api.js') {
+    res.setHeader('content-type', 'application/javascript');
+    res.end(`fetch('/json-submit', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({comment: 'hello', token: 'abc'})}); fetch('https://outside.example/ignored', {method: 'POST'});`);
+    return;
+  }
+  if (u.pathname === '/generic') {
+    res.end(`<html><body><h1>Generic</h1><p>${u.searchParams.toString()}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/dynamic') {
+    res.end(`<html><body><h1>${Math.random()}</h1></body></html>`);
+    return;
+  }
+  if (u.pathname === '/form-api' || u.pathname === '/text-api') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      capturedRequests[u.pathname] = { contentType: req.headers['content-type'], body };
+      const comment = u.pathname === '/form-api'
+        ? new URLSearchParams(body).get('comment') || ''
+        : JSON.parse(body || '{}').comment || '';
+      res.end(`<html><body><p>${comment}</p></body></html>`);
+    });
+    return;
+  }
+  if (u.pathname === '/put-page') {
+    capturedRequests.putPageGet = (capturedRequests.putPageGet || 0) + 1;
+    res.end('<html><body>put page</body></html>');
+    return;
+  }
+  if (u.pathname === '/put-submit') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      capturedRequests.putMethod = req.method;
+      const comment = new URLSearchParams(body).get('comment') || '';
+      res.end(`<html><body><p>${comment}</p></body></html>`);
+    });
+    return;
+  }
+  if (u.pathname === '/json-submit') {
+    if (req.method !== 'POST') {
+      res.statusCode = 405;
+      res.end('method not allowed');
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      capturedRequests.json = { contentType: req.headers['content-type'], body };
+      const data = JSON.parse(body || '{}');
+      res.end(`<html><body><p>${data.comment || ''}</p></body></html>`);
+    });
+    return;
+  }
+  if (u.pathname === '/multipart-submit') {
+    if (req.method !== 'POST') {
+      res.statusCode = 405;
+      res.end('method not allowed');
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      capturedRequests.multipart = { contentType: req.headers['content-type'], body };
+      const comment = body.match(/name="comment"\r\n\r\n([^\r]*)/)?.[1] || '';
+      res.end(`<html><body><p>${comment}</p></body></html>`);
+    });
+    return;
+  }
+  if (u.pathname === '/state-submit') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      capturedRequests.state = body;
+      res.end('ok');
+    });
+    return;
+  }
+  if (u.pathname === '/many-fields') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const comment = new URLSearchParams(body).get('comment') || '';
+      res.end(`<html><body><p>${comment}</p></body></html>`);
+    });
+    return;
+  }
   if (u.pathname === '/getform') {
     res.end(`<html><body><form action="/getform-target" method="GET"><input name="q"></form></body></html>`);
     return;
@@ -323,7 +426,70 @@ try {
   const hidden = await findHiddenParams(`${base}/panel`, (await discoverParams(`${base}/panel`)).baseline.body, ['secret', 'id', 'q']);
   assert.ok(hidden.some((h) => h.param === 'secret'), 'hidden param secret should be detected');
   assert.ok(!hidden.some((h) => h.param === 'id'), 'param id should not be flagged');
-  console.log('PASS hidden params:', hidden);
+  const genericHidden = await findHiddenParams(`${base}/generic`, (await discoverParams(`${base}/generic`)).baseline, ['id', 'q']);
+  assert.equal(genericHidden.length, 0, 'generic query reflection must not create hidden-param findings');
+  const dynamicHidden = await findHiddenParams(`${base}/dynamic`, (await discoverParams(`${base}/dynamic`)).baseline, ['id', 'q']);
+  assert.equal(dynamicHidden.length, 0, 'dynamic responses without reflection must not create hidden-param findings');
+  assert.equal(
+    buildRawUrl('https://example.com/path?a=1#section', 'x y', '%C0%BC'),
+    'https://example.com/path?a=1&x%20y=%C0%BC#section',
+    'raw URLs must place encoded query values before the fragment'
+  );
+  console.log('PASS hidden params: repeatable evidence, noise rejection, and valid raw URLs');
+
+  const parsedCalls = extractApiCalls(`fetch('/json-submit', {method: 'POST', body: JSON.stringify({comment: 'hello'})}); axios.post('/other', {name: 'x'});`, base);
+  assert.ok(!parsedCalls.find((call) => call.url === `${base}/json-submit`).fields.includes('name'), 'fields must not leak between API calls');
+  const apiDiscovered = await discoverParams(`${base}/api-page`);
+  const apiCall = apiDiscovered.apis.find((api) => api.url === `${base}/json-submit`);
+  assert.ok(apiCall, 'same-origin fetch call should be discovered');
+  assert.equal(apiCall.method, 'POST', 'API method should be preserved');
+  assert.deepEqual([...apiCall.fields].sort(), ['comment', 'token'], 'JSON body fields should be discovered');
+  assert.equal(apiCall.values.token, 'abc', 'literal API values should be preserved');
+  assert.ok(!apiDiscovered.apis.some((api) => api.url.includes('outside.example')), 'third-party APIs must be excluded');
+  const apiResults = await scanApis(apiDiscovered.apis);
+  assert.ok(apiResults.some((r) => r?.api && r.vulnerable && r.param === 'comment'), 'discovered JSON API field should be scanned');
+  console.log('PASS api: same-origin discovery, literal JSON fields, and scanning');
+
+  const encodedCalls = extractApiCalls(`
+    fetch('/form-api', {method: 'POST', body: new URLSearchParams({comment: 'hello'})});
+    fetch('/text-api', {method: 'POST', body: JSON.stringify({comment: 'hello'})});
+  `, base);
+  const formCall = encodedCalls.find((call) => call.url === `${base}/form-api`);
+  const textCall = encodedCalls.find((call) => call.url === `${base}/text-api`);
+  assert.equal(formCall.enctype, 'application/x-www-form-urlencoded', 'URLSearchParams content type should be preserved');
+  assert.equal(formCall.bodyFormat, 'application/x-www-form-urlencoded', 'URLSearchParams serialization should be preserved');
+  assert.equal(textCall.enctype, 'text/plain', 'Fetch text content type should be preserved');
+  assert.equal(textCall.bodyFormat, 'application/json', 'JSON.stringify serialization should be preserved');
+  const encodedResults = await scanApis(encodedCalls);
+  assert.ok(encodedResults.some((r) => r?.url === `${base}/form-api` && r.vulnerable), 'URL-encoded API should be scanned');
+  assert.ok(encodedResults.some((r) => r?.url === `${base}/text-api` && r.vulnerable), 'JSON body with text content type should be scanned');
+  assert.equal(capturedRequests['/form-api'].contentType, 'application/x-www-form-urlencoded', 'URL-encoded API request should use its actual content type');
+  assert.ok(capturedRequests['/form-api'].body.includes('comment='), 'URL-encoded API body should use form serialization');
+  assert.equal(capturedRequests['/text-api'].contentType, 'text/plain', 'JSON body with text header should retain text content type');
+  assert.ok(capturedRequests['/text-api'].body.trim().startsWith('{'), 'JSON.stringify body should remain JSON serialized');
+  console.log('PASS api: content-type and body-format preservation');
+
+  const scanTargets = getScanParams({
+    getParams: ['q', 'apiGet'],
+    htmlParams: ['comment', 'q', 'apiBody', 'apiGet'],
+    jsParams: [],
+    apis: [
+      { method: 'POST', fields: ['apiBody'] },
+      { method: 'GET', fields: ['apiGet'] },
+    ],
+  }, `${base}/search`, [
+    { method: 'POST', fields: ['comment'] },
+    { method: 'GET', fields: ['q'] },
+  ]);
+  assert.ok(!scanTargets.includes('comment'), 'POST-only fields must not be sent as GET params');
+  assert.ok(!scanTargets.includes('apiBody'), 'JSON-body-only fields must not be sent as page GET params');
+  assert.ok(scanTargets.includes('q') && scanTargets.includes('apiGet'), 'GET inputs should remain in scan targets');
+  const sharedDiscovered = await discoverParams(`${base}/shared-inputs`);
+  const sharedTargets = getScanParams(sharedDiscovered, `${base}/shared-inputs`, sharedDiscovered.forms);
+  assert.ok(sharedTargets.includes('q'), 'shared GET/POST names must retain the independent GET input');
+  assert.ok(sharedTargets.includes('getOnly') && sharedTargets.includes('sharedJs'), 'GET form and JavaScript query sources should be retained');
+  assert.ok(!sharedTargets.includes('bodyOnly') && !sharedTargets.includes('bodyJs'), 'body-only sources must stay out of GET scanning');
+  console.log('PASS discovery: source-aware GET and body-only input separation');
 
   const results = await scanParams(`${base}/search`, ['q']);
   const q = results.find((r) => r.param === 'q');
@@ -373,7 +539,9 @@ try {
   assert.ok(!junkParams.some((p) => p.includes('.')), 'no dotted junk params');
   assert.ok(!junkParams.includes('b'), 'single-char URL param rejected');
   assert.ok(junkParams.includes('ref'), 'real URL param extracted');
-  console.log('PASS parser: junk param filtering', junkParams);
+  assert.deepEqual(extractParamsFromJs("getParameterByName('uid'"), [], 'malformed getParameterByName call must not produce a param');
+  assert.deepEqual(extractParamsFromJs("getParameterByName('uid')"), ['uid'], 'valid getParameterByName call should produce a param');
+  console.log('PASS parser: junk param filtering and getParameterByName validation', junkParams);
 
   const advDiscovered = await discoverParams(`${base}/domadv`);
   const advFindings = scanDomXss(advDiscovered.scripts);
@@ -498,6 +666,19 @@ try {
   assert.ok(csrfResults.some((r) => r && r.stored && r.vulnerable), 'POST scan must preserve CSRF token for valid requests');
   console.log('PASS scanner: hidden form values (CSRF) preserved in POST requests');
 
+  const complexForm = extractForms(`<form action="/state-submit" method="post" enctype="multipart/form-data">
+    <input name="title" value="hello world">
+    <input type="checkbox" name="agree" value="yes" checked>
+    <select name="city"><option value="london" selected>London</option><option value="paris">Paris</option></select>
+    <textarea name="bio">Hello world</textarea>
+  </form>`, base)[0];
+  assert.equal(complexForm.values.title, 'hello world', 'quoted values with spaces should be preserved');
+  assert.equal(complexForm.values.city, 'london', 'selected option should be preserved');
+  assert.equal(complexForm.values.bio, 'Hello world', 'textarea value should be preserved');
+  assert.equal(complexForm.checked.agree, true, 'checked state should be preserved');
+  assert.equal(complexForm.enctype, 'multipart/form-data', 'form encoding should be preserved');
+  console.log('PASS parser: complete form values and state');
+
   const sessDiscovered = await discoverParams(`${base}/sess-form`);
   const sessForms = extractForms(sessDiscovered.baseline.body, `${base}/sess-form`);
   const sessForm = sessForms.find((f) => f.method === 'POST');
@@ -511,6 +692,68 @@ try {
   const gfResults = await scanParams(gfForm.action, gfForm.fields);
   assert.ok(gfResults.some((r) => r && r.vulnerable), 'GET form action scanning should find reflected XSS');
   console.log('PASS scanner: GET form action scanning');
+
+  const jsonResult = await scanPostParam({
+    action: `${base}/json-submit`,
+    method: 'POST',
+    enctype: 'application/json',
+    fields: ['comment', 'token'],
+    values: { token: 'abc' },
+    types: { comment: 'text', token: 'hidden' },
+  }, 'comment');
+  assert.ok(jsonResult?.vulnerable, 'JSON POST field should be scanned');
+  assert.equal(jsonResult.url, `${base}/json-submit`, 'POST evidence must be a valid URL');
+  assert.equal(capturedRequests.json.contentType, 'application/json', 'JSON content type should be preserved');
+  assert.ok(capturedRequests.json.body.includes('"token":"abc"'), 'JSON hidden values should be preserved');
+
+  const multipartResult = await scanPostParam({
+    action: `${base}/multipart-submit`,
+    method: 'POST',
+    enctype: 'multipart/form-data',
+    fields: ['comment', 'token'],
+    values: { token: 'abc' },
+    types: { comment: 'text', token: 'hidden' },
+  }, 'comment');
+  assert.ok(multipartResult?.vulnerable, 'multipart POST field should be scanned');
+  assert.ok(capturedRequests.multipart.contentType.startsWith('multipart/form-data; boundary='), 'multipart boundary should be generated');
+  assert.ok(capturedRequests.multipart.body.includes('name="token"'), 'multipart fields should be preserved');
+  assert.ok(capturedRequests.multipart.body.includes('abc'), 'multipart values should be preserved');
+
+  await scanPostParam({
+    action: `${base}/state-submit`,
+    method: 'POST',
+    fields: ['comment', 'agree', 'disabled'],
+    types: { comment: 'text', agree: 'checkbox', disabled: 'hidden' },
+    values: { disabled: 'secret' },
+    checked: { agree: false },
+    disabled: { disabled: true },
+  }, 'comment');
+  assert.ok(!capturedRequests.state.includes('agree='), 'unchecked checkboxes should not be submitted');
+  assert.ok(!capturedRequests.state.includes('disabled='), 'disabled fields should not be submitted');
+
+  const skipped = Array.from({ length: 10 }, (_, i) => `skip${i}`);
+  const manyResults = await scanPostForms([{
+    action: `${base}/many-fields`,
+    method: 'POST',
+    fields: [...skipped, 'comment'],
+    types: Object.fromEntries([...skipped.map((field) => [field, 'submit']), ['comment', 'text']]),
+    values: {},
+  }]);
+  assert.ok(manyResults.some((r) => r?.param === 'comment' && r.vulnerable), 'fields after skipped controls must not be capped out');
+  console.log('PASS scanner: valid JSON, multipart, form-state, and uncapped POST coverage');
+
+  const putResult = await scanPostParam({
+    action: `${base}/put-submit`,
+    method: 'PUT',
+    pageUrl: `${base}/put-page`,
+    fields: ['comment'],
+    types: { comment: 'text' },
+    values: {},
+  }, 'comment');
+  assert.ok(putResult?.vulnerable, 'PUT form field should be scanned with its actual method');
+  assert.equal(capturedRequests.putMethod, 'PUT', 'PUT request method should be preserved');
+  assert.equal(capturedRequests.putPageGet, undefined, 'non-POST forms must not trigger a GET stored re-fetch');
+  console.log('PASS scanner: non-POST methods skip invalid stored re-fetches');
 
   const doubleResult = await scanParam(`${base}/double`, 'name');
   assert.ok(doubleResult && doubleResult.vulnerable && doubleResult.doubleEncoded, 'double-encode bypass should be detected');

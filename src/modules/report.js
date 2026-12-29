@@ -66,13 +66,17 @@ ${verificationRows}
     const paramRows = [
       ...p.params.html.map((x) => ({ name: x, source: 'HTML' })),
       ...p.params.js.map((x) => ({ name: x, source: 'JavaScript' })),
-      ...p.params.hidden.map((h) => ({ name: h.param, source: `hidden · similarity ${h.similarity}` })),
+      ...p.params.hidden.map((h) => ({ name: h.param, source: `hidden · ${h.evidence || 'confirmed reflection'}` })),
     ];
     const rows = paramRows.length
       ? paramRows.map((i) => `<tr><td><code>${esc(i.name)}</code></td><td>${esc(i.source)}</td></tr>`).join('\n')
       : '<tr><td colspan="2" class="empty">No parameters found</td></tr>';
+    const apiRows = (p.apis || []).map((api) => `<tr><td><code>${esc(api.method)}</code></td><td class="url">${esc(api.url)}</td><td><code>${esc((api.fields || []).join(', '))}</code></td></tr>`).join('\n');
+    const apiSection = apiRows
+      ? `<h3>API calls</h3><table><tr><th>Method</th><th>URL</th><th>Fields</th></tr>${apiRows}</table>`
+      : '';
     return `<h2>Page: <span class="url">${esc(p.url)}</span></h2>
-<table><tr><th>Parameter</th><th>Discovered via</th></tr>${rows}</table>`;
+<table><tr><th>Parameter</th><th>Discovered via</th></tr>${rows}</table>${apiSection}`;
   }).join('\n');
 
   const crawlInfo = report.crawl && report.crawl.enabled
@@ -99,6 +103,7 @@ main{max-width:1100px;margin:0 auto;padding:1.5rem}
 .card.ok .card-value{color:#4ade80}
 .card-label{font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:#94a3b8;margin-top:.25rem}
 h2{margin-top:2rem;color:#7dd3fc;font-size:1.1rem;border-bottom:1px solid #1e293b;padding-bottom:.4rem}
+h3{margin:1.25rem 0 .25rem;color:#94a3b8;font-size:.95rem}
 table{border-collapse:collapse;width:100%;margin-top:.5rem;font-size:.85rem;background:#111c30}
 th,td{border:1px solid #1e293b;padding:.45rem .6rem;text-align:left;vertical-align:top}
 th{background:#16233c;color:#7dd3fc}
@@ -129,6 +134,7 @@ footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid #1e293b;color:#64
     ${card('HTML params', s.htmlParams)}
     ${card('JS params', s.jsParams)}
     ${card('Hidden params', s.hiddenParams)}
+    ${card('API calls', s.apis || 0)}
     ${card('Reflected XSS', s.reflectedVulnerable, s.reflectedVulnerable ? 'danger' : 'ok')}
     ${card('Browser verified', s.verifiedXss || 0, s.verifiedXss ? 'danger' : 'ok')}
     ${card('Verification attempts', s.verificationAttempts || 0)}

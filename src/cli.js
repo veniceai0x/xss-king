@@ -2,9 +2,9 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { discoverParams } from './modules/discovery.js';
+import { discoverParams, getScanParams } from './modules/discovery.js';
 import { findHiddenParams } from './modules/hidden.js';
-import { scanParams, scanPostForms, scanParamNames } from './modules/scanner.js';
+import { scanParams, scanPostForms, scanParamNames, scanApis } from './modules/scanner.js';
 import { scanDomXss, DOM_SOURCE_GROUPS, DOM_SINK_GROUPS } from './modules/dom.js';
 import { writeReports } from './modules/report.js';
 import { crawl } from './modules/crawler.js';
@@ -101,7 +101,7 @@ Options:
   --crawl [n]            Crawl up to n same-origin pages (default: 5; auto for bare domains)
   --no-crawl             Disable crawling
   --hidden-pages <n>     Pages to probe for hidden params (default: 1)
-  --max-params <n>       Cap params scanned per page (default: 100)
+  --max-params <n>       Cap params scanned per page (default: all; use n to limit)
   --skip-hidden          Skip hidden parameter discovery
   --skip-scan            Skip reflected XSS scanning
   --skip-dom             Skip DOM XSS analysis
@@ -141,12 +141,13 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
   const serverError = detectServerError(discovered.baseline.body);
   if (serverError) console.log(`[!] Server error disclosed: ${serverError.type} - ${serverError.hint}`);
   const paramNames = [...discovered.htmlParams, ...discovered.jsParams];
+  const forms = (discovered.forms || extractForms(discovered.baseline.body, page.url)).map((form) => ({ ...form, pageUrl: page.url }));
 
   let domFindings = [];
   if (!args.skipDom) {
     domFindings = scanDomXss(discovered.scripts, { ...domOptions(args), paramNames });
     for (const f of domFindings) {
-      const tag = f.confidence === 'low' ? '[?] possible' : '[+]';
+      const tag = f.confidence === 'low' ? '[?] possible' : '[!] likely';
       console.log(`${tag} DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
       console.log(`    ${f.snippet}`);
     }
@@ -154,7 +155,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
   }
 
   const known = new Set([...discovered.htmlParams, ...discovered.jsParams]);
-  let allParams = [...known];
+  let allParams = getScanParams(discovered, page.url, forms);
   let hiddenFindings = [];
   let hiddenProbed = false;
 
@@ -162,12 +163,14 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
     hiddenProbed = true;
     const candidates = wordlist.filter((p) => !known.has(p));
     console.log(`[*] Probing ${candidates.length} hidden parameter candidates...`);
-    hiddenFindings = await findHiddenParams(page.url, discovered.baseline.body, candidates, {
+    hiddenFindings = await findHiddenParams(page.url, discovered.baseline, candidates, {
       limit: args.concurrency,
     });
-    for (const h of hiddenFindings) {
-      console.log(`[+] Hidden param: ${h.param} (similarity ${h.similarity}${h.reflected ? ', reflected' : ''})`);
+    console.log(`[*] Confirmed hidden params: ${hiddenFindings.length}`);
+    for (const h of hiddenFindings.slice(0, 20)) {
+      console.log(`  ${c.cyan('-')} ${h.param} ${c.gray('(repeatable reflection)')}`);
     }
+    if (hiddenFindings.length > 20) console.log(`  ${c.gray(`... ${hiddenFindings.length - 20} more in report`)}`);
     allParams = [...allParams, ...hiddenFindings.map((h) => h.param)];
   }
 
@@ -175,19 +178,24 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
   const probeBodies = [];
   const collectBody = (body) => probeBodies.push(body);
   if (!args.skipScan) {
-    const maxParams = args.maxParams || 100;
-    const scanList = allParams.slice(0, maxParams);
-    if (allParams.length > scanList.length) {
+    const maxParams = args.maxParams ?? 0;
+    const scanList = maxParams > 0 ? allParams.slice(0, maxParams) : allParams;
+    if (maxParams > 0 && allParams.length > scanList.length) {
       console.log(`[*] Param list truncated to ${scanList.length} of ${allParams.length} (use --max-params to raise)`);
     }
-    console.log(`[*] Scanning ${scanList.length} params for XSS...`);
+    console.log(`[*] Scanning ${scanList.length} params for XSS (query parameters only)...`);
     scanResults = await scanParams(page.url, scanList, { onResponse: collectBody, fingerprint: args.fingerprint });
-    const forms = extractForms(discovered.baseline.body, page.url).map((f) => ({ ...f, pageUrl: page.url }));
-    const postForms = forms.filter((f) => f.method === 'POST');
+    const postForms = forms.filter((f) => f.method !== 'GET');
     if (postForms.length > 0) {
-      console.log(`[*] Scanning ${postForms.length} POST form(s)...`);
+      console.log(`[*] Scanning ${postForms.length} non-GET form(s)...`);
       const formResults = await scanPostForms(postForms, { onResponse: collectBody });
       scanResults = [...scanResults, ...formResults.filter(Boolean)];
+    }
+    const apiCalls = (discovered.apis || []).filter((api) => (api.fields || []).length > 0);
+    if (apiCalls.length > 0) {
+      console.log(`[*] Scanning ${apiCalls.length} same-origin API call(s)...`);
+      const apiResults = await scanApis(apiCalls, { onResponse: collectBody, fingerprint: args.fingerprint });
+      scanResults = [...scanResults, ...apiResults.filter(Boolean)];
     }
     const getForms = forms.filter((f) => f.method === 'GET' && f.action !== page.url);
     if (getForms.length > 0) {
@@ -196,7 +204,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
         const formResults = await scanParams(form.action, form.fields, { onResponse: collectBody, fingerprint: args.fingerprint });
         for (const r of formResults) {
           if (r.vulnerable) {
-            console.log(`[+] XSS (GET form): param="${r.param}" context=${r.context} payload=${r.payload}`);
+            console.log(`[?] ${c.yellow(`XSS (GET form): param="${r.param}" context=${r.context} payload=${r.payload}`)}`);
             console.log(`    ${r.url}`);
           }
         }
@@ -210,7 +218,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
         const forged = await forgeAndScan(form, { onResponse: collectBody });
         for (const r of forged) {
           if (!VERIFIED_ONLY) {
-            console.log(`${c.yellow('[+]')} ${c.yellow(`XSS (forged client-side signature): param="${r.param}" context=${r.context}`)}`);
+            console.log(`[?] ${c.yellow(`XSS (forged client-side signature): param="${r.param}" context=${r.context}`)}`);
             console.log(`    ${c.gray(r.url)}`);
           }
         }
@@ -226,7 +234,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
           console.log(`[*] Upload accepted: filename="${a.filename}" -> ${a.url}`);
         }
         for (const e of audit.executable) {
-          console.log(`[+] Upload XSS (served as ${e.contentType}): filename="${e.filename}"`);
+          console.log(`[?] ${c.yellow(`Upload XSS (served as ${e.contentType}): filename="${e.filename}"`)}`);
           console.log(`    ${e.url}`);
           scanResults.push({
             param: `upload:${e.filename}`,
@@ -245,7 +253,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
       const nameResults = await scanParamNames(page.url, allParams, { onResponse: collectBody, limit: 3 });
       for (const r of nameResults) {
         if (r.vulnerable) {
-          console.log(`[+] XSS (param name): name="${r.param}" trigger="${r.triggerParam}" context=${r.context}`);
+          console.log(`[?] ${c.yellow(`XSS (param name): name="${r.param}" trigger="${r.triggerParam}" context=${r.context}`)}`);
           console.log(`    ${r.url}`);
         }
       }
@@ -280,7 +288,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
           if (!seen.has(key)) {
             domFindings.push(f);
             seen.add(key);
-            const tag = f.confidence === 'low' ? '[?] possible' : '[+]';
+            const tag = f.confidence === 'low' ? '[?] possible' : '[!] likely';
             console.log(`${tag} DOM XSS: sink=${f.sink} source=${f.source}${f.variable ? ` var=${f.variable}` : ''} in ${f.script}`);
             console.log(`    ${f.snippet}`);
           }
@@ -291,8 +299,14 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
     if (!VERIFIED_ONLY) {
       for (const r of scanResults) {
         if (r.vulnerable && !r.viaName) {
-          const label = r.method === 'POST' ? 'XSS (POST form)' : 'XSS';
-          console.log(`${c.yellow('[+]')} ${label}: param="${r.param}" context=${r.context} payload=${r.payload}`);
+          const label = r.api
+            ? `XSS (API ${r.method || 'POST'})`
+            : r.method === 'POST'
+              ? 'XSS (POST form)'
+              : r.method && r.method !== 'GET'
+                ? `XSS (${r.method} form)`
+                : 'XSS';
+          console.log(`[?] ${c.yellow(`${label}: param="${r.param}" context=${r.context} payload=${r.payload}`)}`);
           console.log(`    ${c.gray(r.url)}`);
         }
       }
@@ -302,7 +316,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
       console.log(`[*] Filter fingerprint: ${withProfile[0].profileDescription}`);
     }
     const vulnerable = scanResults.filter((r) => r.vulnerable);
-    console.log(`[*] Done. ${vulnerable.length} potentially vulnerable param(s) out of ${scanList.length} scanned.`);
+    console.log(`[*] Done. ${vulnerable.length} candidate(s); ${scanList.length} query param(s), ${postForms.length} non-GET form(s), and ${apiCalls.length} API call(s) scanned.`);
   }
 
   return { url: page.url, discovered, domFindings, hiddenFindings, scanResults, hiddenProbed };
@@ -435,12 +449,11 @@ async function main() {
       extractForms(r.discovered.baseline.body || '', r.url).map((f) => ({ ...f, pageUrl: r.url }))
     );
     const submitTargets = allForms
-      .filter((f) => f.fields.some((x) => f.types[x] !== 'hidden' && f.types[x] !== 'file'))
-      .slice(0, 3);
+      .filter((f) => f.fields.some((x) => f.types[x] !== 'hidden' && f.types[x] !== 'file'));
     if (submitTargets.length > 0) console.log(`[*] Browser form submission testing (${submitTargets.length} form(s))...`);
     for (const form of submitTargets) {
       const fields = form.fields.filter((x) => form.types[x] !== 'hidden' && form.types[x] !== 'file');
-      for (const field of fields.slice(0, 3)) {
+      for (const field of fields) {
         let done = false;
         for (const template of ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>']) {
           const canary = String(Math.floor(100000000 + Math.random() * 900000000));
@@ -455,7 +468,7 @@ async function main() {
           if (res.fired) {
             console.log(`${c.green('[+]')} ${c.green(`VERIFIED via browser form submission: param="${field}" payload=${payload}`)}`);
             console.log(`    ${res.url}`);
-            allReflected.push({
+            const finding = {
               param: field,
               vulnerable: true,
               verified: true,
@@ -463,13 +476,26 @@ async function main() {
               payload,
               canary,
               url: res.url,
+              form: form.action,
+              pageUrl: form.pageUrl,
               formSubmit: true,
               method: form.method,
               verification: {
                 expected: canary,
                 attempts: [{ kind: 'form-submit', fired: res.fired, dialogs: res.dialogs, url: res.url, ...(res.error ? { error: res.error } : {}) }],
               },
-            });
+            };
+            for (const existing of allReflected) {
+              if (!existing.verified && existing.param === field && existing.method === form.method &&
+                  (existing.form === form.action || existing.url === form.action)) {
+                existing.excluded = true;
+                existing.vulnerable = false;
+                existing.supersededBy = res.url;
+              }
+            }
+            allReflected.push(finding);
+            const pageResult = pageResults.find((page) => page.url === form.pageUrl);
+            if (pageResult) pageResult.scanResults.push(finding);
             done = true;
             break;
           }
@@ -491,7 +517,7 @@ async function main() {
   if (args.reportDir) {
     const report = {
       tool: 'xss-king',
-      version: '0.4.0',
+      version: '0.5.0',
       generatedAt: new Date().toISOString(),
       target: args.url,
       crawl: {
@@ -517,6 +543,7 @@ async function main() {
         htmlParams: pageResults.reduce((n, r) => n + r.discovered.htmlParams.length, 0),
         jsParams: pageResults.reduce((n, r) => n + r.discovered.jsParams.length, 0),
         hiddenParams: hiddenCount,
+        apis: pageResults.reduce((n, r) => n + (r.discovered.apis?.length || 0), 0),
         reflectedVulnerable: vulnerable.length,
         verifiedXss: allReflected.filter((r) => r.verified).length,
         verificationAttempts: allReflected.reduce((n, r) => n + (r.verification?.attempts?.length || 0), 0),
@@ -528,6 +555,11 @@ async function main() {
           html: r.discovered.htmlParams,
           js: r.discovered.jsParams,
           hidden: r.hiddenFindings,
+        },
+        apis: (r.discovered.apis || []).map((api) => ({ method: api.method, url: api.url, fields: api.fields })),
+        inputSources: {
+          get: r.discovered.getParams || [],
+          body: r.discovered.bodyParams || [],
         },
         reflectedXss: args.verifiedOnly ? r.scanResults.filter((x) => x.verified) : r.scanResults,
       })),

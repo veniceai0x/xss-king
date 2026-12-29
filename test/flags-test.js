@@ -120,6 +120,7 @@ try {
       assert.ok(r.out.includes('HTML params: q'), r.out);
       assert.ok(r.out.includes('XSS: param="q"'), r.out);
       assert.ok(r.out.includes('DOM XSS'), r.out);
+      assert.ok(!r.out.includes('similarity'), 'hidden-param output must not show misleading similarity scores');
     });
     const report = JSON.parse(await readFile(path.join(workDir, 'reports/report.json'), 'utf8'));
     check('default report written to ./reports', () => {

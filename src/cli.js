@@ -11,8 +11,8 @@ import { crawl } from './modules/crawler.js';
 import { normalizeUrl } from './utils/url.js';
 import { configureRequests, request, importCookies } from './core/requester.js';
 import { extractForms, extractScripts } from './core/parser.js';
-import { setExtraPayloads } from './core/generator.js';
-import { launchBrowser, renderPage, verifyXss, crawlRendered, submitFormAndVerify } from './modules/browser.js';
+import { setExtraPayloads, withCanary } from './core/generator.js';
+import { launchBrowser, renderPage, verifyXssWithEvidence, payloadCanary, crawlRendered, submitFormAndVerify } from './modules/browser.js';
 import { findFileForms, auditUploads } from './modules/upload.js';
 import { detectPageCSP, scriptPolicySummary, detectServerError } from './modules/csp.js';
 import { detectSignedForms, forgeAndScan } from './modules/signature.js';
@@ -37,6 +37,7 @@ function parseArgs(argv) {
     else if (arg === '-r' || arg === '--report') args.reportDir = argv[++i];
     else if (arg === '--no-report') args.noReport = true;
     else if (arg === '--verified-only') args.verifiedOnly = true;
+    else if (arg === '--verify-repeats') args.verifyRepeats = Math.max(1, Math.min(5, Number(argv[++i]) || 2));
     else if (arg === '--max-params') args.maxParams = Number(argv[++i]);
     else if (arg === '--skip-hidden') args.skipHidden = true;
     else if (arg === '--skip-scan') args.skipScan = true;
@@ -96,6 +97,7 @@ Options:
   -r, --report <dir>     Report output dir (default: reports/)
   --no-report            Disable automatic report writing
   --verified-only        Only show browser-verified findings (hides unconfirmed candidates)
+  --verify-repeats <n>   Require n consecutive canary executions (default: 2; max: 5)
   --crawl [n]            Crawl up to n same-origin pages (default: 5; auto for bare domains)
   --no-crawl             Disable crawling
   --hidden-pages <n>     Pages to probe for hidden params (default: 1)
@@ -230,7 +232,8 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
             param: `upload:${e.filename}`,
             vulnerable: true,
             context: 'html',
-            payload: '<script>alert(1)</script>',
+            payload: withCanary('<script>alert(1)</script>', e.canary || 1),
+            canary: e.canary,
             url: e.url,
             upload: true,
           });
@@ -382,21 +385,49 @@ async function main() {
       }
       r.verificationAttempted = true;
       r.verified = false;
+      const evidenceAttempts = [];
+      let lastEvidence = null;
       for (const u of candidateUrls) {
-        if (await verifyXss(browserSession.context, u, { interact: true })) {
-          const cand = (r.candidates || []).find((x) => x.url === u);
+        const cand = (r.candidates || []).find((x) => x.url === u);
+        const expected = cand?.canary || r.canary || payloadCanary(cand?.payload || r.payload) || null;
+        const evidence = await verifyXssWithEvidence(browserSession.context, u, {
+          interact: true,
+          expected,
+          controlUrl: r.controlUrl || null,
+          repeats: args.verifyRepeats || 2,
+        });
+        evidenceAttempts.push(...evidence.attempts);
+        lastEvidence = evidence;
+        if (evidence.fired) {
           if (cand) {
             r.payload = cand.payload;
             r.context = cand.context;
+            r.canary = cand.canary || r.canary;
           }
           r.url = u;
           r.verified = true;
-          console.log(`${c.green('[+]')} ${c.green(`Verified in browser (payload executed): ${u}`)}`);
+          r.verification = {
+            expected,
+            controlUrl: r.controlUrl || null,
+            verified: evidence.verified,
+            required: evidence.required,
+            reason: evidence.reason,
+            attempts: evidenceAttempts,
+          };
+          console.log(`${c.green('[+]')} ${c.green(`Verified in browser (${evidence.verified}/${evidence.required} canary executions): ${u}`)}`);
           break;
         }
       }
       if (!r.verified) {
         r.excluded = true;
+        r.verification = {
+          expected: r.canary || payloadCanary(r.payload) || null,
+          controlUrl: r.controlUrl || null,
+          verified: lastEvidence?.verified || 0,
+          required: lastEvidence?.required || args.verifyRepeats || 2,
+          reason: lastEvidence?.reason || 'no browser verification completed',
+          attempts: evidenceAttempts,
+        };
         if (!VERIFIED_ONLY) console.log(`${c.gray('[?]')} ${c.gray(`Reflected but did not execute in browser (excluded): ${r.url}`)}`);
       }
     }
@@ -411,12 +442,15 @@ async function main() {
       const fields = form.fields.filter((x) => form.types[x] !== 'hidden' && form.types[x] !== 'file');
       for (const field of fields.slice(0, 3)) {
         let done = false;
-        for (const payload of ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>']) {
+        for (const template of ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>']) {
+          const canary = String(Math.floor(100000000 + Math.random() * 900000000));
+          const payload = withCanary(template, canary);
           const res = await submitFormAndVerify(browserSession.context, {
             pageUrl: form.pageUrl,
             formAction: form.action,
             fieldName: field,
             payload,
+            expected: canary,
           });
           if (res.fired) {
             console.log(`${c.green('[+]')} ${c.green(`VERIFIED via browser form submission: param="${field}" payload=${payload}`)}`);
@@ -427,9 +461,14 @@ async function main() {
               verified: true,
               context: 'html',
               payload,
+              canary,
               url: res.url,
               formSubmit: true,
               method: form.method,
+              verification: {
+                expected: canary,
+                attempts: [{ kind: 'form-submit', fired: res.fired, dialogs: res.dialogs, url: res.url, ...(res.error ? { error: res.error } : {}) }],
+              },
             });
             done = true;
             break;
@@ -452,7 +491,7 @@ async function main() {
   if (args.reportDir) {
     const report = {
       tool: 'xss-king',
-      version: '0.3.0',
+      version: '0.4.0',
       generatedAt: new Date().toISOString(),
       target: args.url,
       crawl: {
@@ -480,6 +519,7 @@ async function main() {
         hiddenParams: hiddenCount,
         reflectedVulnerable: vulnerable.length,
         verifiedXss: allReflected.filter((r) => r.verified).length,
+        verificationAttempts: allReflected.reduce((n, r) => n + (r.verification?.attempts?.length || 0), 0),
         domFindings: allDomFindings.length,
       },
       pages: pageResults.map((r) => ({

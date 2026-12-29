@@ -30,8 +30,31 @@ function renderHtml(report) {
     </tr>`)
   ).join('\n') || '<tr><td colspan="6" class="empty">No reflected parameters scanned</td></tr>';
 
+  const verificationRows = report.pages.flatMap((p) =>
+    p.reflectedXss.filter((r) => r.verification).map((r) => {
+      const v = r.verification;
+      const attempts = v.attempts || [];
+      const dialogs = attempts.flatMap((a) => a.dialogs || []).slice(0, 5).map((d) => d.message).join(', ');
+      const result = `${v.verified || 0}/${v.required || 0}${v.reason ? ` · ${v.reason}` : ''}`;
+      return `<tr>
+        <td class="url">${esc(p.url)}</td>
+        <td><code>${esc(r.param)}</code></td>
+        <td>${esc(result)}</td>
+        <td class="url">${esc(v.controlUrl || 'not used')}</td>
+        <td><code>${esc(dialogs || '-')}</code></td>
+        <td>${attempts.length}</td>
+      </tr>`;
+    })
+  ).join('\n');
+  const verificationSection = verificationRows
+    ? `<h2>Verification evidence</h2>
+<table><tr><th>Page</th><th>Param</th><th>Result</th><th>Control</th><th>Dialog messages</th><th>Attempts</th></tr>
+${verificationRows}
+</table>`
+    : '';
+
   const domRows = report.domXss.map((f) => `<tr>
-    <td class="url">${esc(f.script)}</td>
+    <td class="url">${esc(f.script)}${f.line ? `:${f.line}:${f.column || 1}` : ''}</td>
     <td><code>${esc(f.sink)}</code></td>
     <td><code>${esc(f.source)}</code></td>
     <td>${esc(f.variable || '-')}</td>
@@ -108,6 +131,7 @@ footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid #1e293b;color:#64
     ${card('Hidden params', s.hiddenParams)}
     ${card('Reflected XSS', s.reflectedVulnerable, s.reflectedVulnerable ? 'danger' : 'ok')}
     ${card('Browser verified', s.verifiedXss || 0, s.verifiedXss ? 'danger' : 'ok')}
+    ${card('Verification attempts', s.verificationAttempts || 0)}
     ${card('DOM findings', s.domFindings, s.domFindings ? 'danger' : 'ok')}
   </div>
 
@@ -115,6 +139,7 @@ footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid #1e293b;color:#64
   <table><tr><th>Page</th><th>Param</th><th>Context</th><th>Payload</th><th>Status</th><th>Evidence</th></tr>
   ${reflectedRows}
   </table>
+  ${verificationSection}
 
   <h2>DOM XSS findings</h2>
   <table><tr><th>Script</th><th>Sink</th><th>Source</th><th>Variable</th><th>Confidence</th><th>Evidence</th></tr>

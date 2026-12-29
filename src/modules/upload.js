@@ -10,6 +10,25 @@ function withScript(bytes) {
   return out;
 }
 
+function replaceAlert(bytes, canary) {
+  const needle = new TextEncoder().encode('alert(1)');
+  const replacement = new TextEncoder().encode(`alert(${canary})`);
+  let index = -1;
+  outer: for (let i = 0; i <= bytes.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (bytes[i + j] !== needle[j]) continue outer;
+    }
+    index = i;
+    break;
+  }
+  if (index === -1) return bytes;
+  const out = new Uint8Array(bytes.length - needle.length + replacement.length);
+  out.set(bytes.subarray(0, index), 0);
+  out.set(replacement, index);
+  out.set(bytes.subarray(index + needle.length), index + replacement.length);
+  return out;
+}
+
 const TESTS = [
   { filename: 'xkm.html', content: new TextEncoder().encode('<script>alert(1)</script>'), type: 'text/html' },
   { filename: 'xkm.svg', content: new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), type: 'image/svg+xml' },
@@ -63,7 +82,9 @@ function multipartBody(field, test, boundary) {
 export async function auditUploads(form, { onResponse } = {}) {
   const accepted = [];
   const executable = [];
-  for (const test of TESTS) {
+  for (const baseTest of TESTS) {
+    const canary = String(Math.floor(100000000 + Math.random() * 900000000));
+    const test = { ...baseTest, content: replaceAlert(baseTest.content, canary) };
     const boundary = `----xkm${Math.random().toString(36).slice(2)}`;
     const res = await request(form.action, {
       method: 'POST',
@@ -89,6 +110,7 @@ export async function auditUploads(form, { onResponse } = {}) {
         filename: test.filename,
         url: new URL(link[1], form.action).toString(),
         contentType,
+        canary,
         reason: contentType.includes('svg') ? 'SVG served as image/svg+xml executes scripts' : 'HTML served as text/html executes scripts',
       });
     }

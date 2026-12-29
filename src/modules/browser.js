@@ -61,17 +61,27 @@ export async function renderPage(context, url, { timeout = 15000 } = {}) {
   }
 }
 
-export async function verifyXss(context, url, { timeout = 15000, interact = false } = {}) {
+export function payloadCanary(payload) {
+  const matches = [...String(payload || '').matchAll(/alert\(\s*(['"]?)([^'")]+)\1\s*\)/g)];
+  if (matches.length === 0) return null;
+  const match = matches[matches.length - 1];
+  return match[2] || null;
+}
+
+async function inspectXss(context, url, { timeout = 15000, interact = false, expected = null } = {}) {
   const page = await context.newPage();
-  let fired = false;
+  const dialogs = [];
+  let error = null;
   page.on('dialog', async (dialog) => {
-    fired = true;
+    const message = dialog.message();
+    const matched = expected === null || message.includes(expected);
+    dialogs.push({ type: dialog.type(), message: expected !== null && matched ? message : null, matched });
     await dialog.dismiss();
   });
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
     await page.waitForTimeout(1500);
-    if (interact && !fired) {
+    if (interact && dialogs.length === 0) {
       const inputs = await page.$$('input, textarea, select, [contenteditable="true"]');
       for (const el of inputs.slice(0, 5)) {
         try { await el.hover({ timeout: 1500 }); } catch {}
@@ -80,25 +90,70 @@ export async function verifyXss(context, url, { timeout = 15000, interact = fals
       await page.waitForTimeout(500);
       const links = await page.$$('a');
       for (const link of links.slice(0, 10)) {
-        if (fired) break;
+        if (dialogs.length > 0) break;
         try { await link.click({ timeout: 2000 }); } catch {}
         await page.waitForTimeout(400);
       }
       await page.waitForTimeout(800);
     }
-  } catch {}
+  } catch (err) {
+    error = err.message;
+  }
+  const finalUrl = page.url();
   await page.close();
-  return fired;
+  const fired = dialogs.some((dialog) => dialog.matched);
+  return { fired, dialogs, url: finalUrl, ...(error ? { error } : {}) };
 }
 
-export async function submitFormAndVerify(context, { pageUrl, formAction, fieldName, payload, timeout = 15000 }) {
+export async function verifyXss(context, url, options = {}) {
+  const result = await inspectXss(context, url, options);
+  return result.fired;
+}
+
+export async function verifyXssWithEvidence(context, url, {
+  timeout = 15000,
+  interact = false,
+  expected = null,
+  controlUrl = null,
+  repeats = 2,
+} = {}) {
+  const required = Math.max(1, Math.min(5, Number(repeats) || 1));
+  const attempts = [];
+  if (controlUrl) {
+    const control = await inspectXss(context, controlUrl, { timeout, expected });
+    attempts.push({ kind: 'control', ...control });
+    if (control.fired) {
+      return { fired: false, verified: 0, required, reason: 'control page executed the canary', attempts };
+    }
+  }
+  let verified = 0;
+  for (let attempt = 1; attempt <= required; attempt++) {
+    const result = await inspectXss(context, url, { timeout, interact, expected });
+    attempts.push({ kind: 'attack', attempt, ...result });
+    if (!result.fired) break;
+    verified++;
+  }
+  return {
+    fired: verified === required,
+    verified,
+    required,
+    reason: verified === required ? 'canary executed repeatedly' : 'canary did not execute repeatedly',
+    attempts,
+  };
+}
+
+export async function submitFormAndVerify(context, { pageUrl, formAction, fieldName, payload, timeout = 15000, expected = null }) {
   const page = await context.newPage();
+  const dialogs = [];
   let fired = false;
   let submitStarted = false;
   let navigated = false;
   let initialUrl = pageUrl;
   page.on('dialog', async (dialog) => {
-    if (submitStarted && (navigated || page.url() !== initialUrl)) fired = true;
+    const message = dialog.message();
+    const matched = expected === null || message.includes(expected);
+    dialogs.push({ type: dialog.type(), message: expected !== null && matched ? message : null, matched });
+    if (submitStarted && (navigated || page.url() !== initialUrl) && matched) fired = true;
     await dialog.dismiss();
   });
   try {
@@ -129,9 +184,9 @@ export async function submitFormAndVerify(context, { pageUrl, formAction, fieldN
       }),
     ]);
     await page.waitForTimeout(1500);
-    return { fired, url: page.url(), html: await page.content() };
+    return { fired, dialogs, url: page.url(), html: await page.content() };
   } catch (err) {
-    return { fired, error: err.message };
+    return { fired, dialogs, error: err.message };
   } finally {
     await page.close();
   }

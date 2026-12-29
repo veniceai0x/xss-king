@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { extractForms, extractScripts } from '../core/parser.js';
 import { detectContext } from '../core/context.js';
 import { request } from '../core/requester.js';
+import { withCanary } from '../core/generator.js';
 
 const SIG_NAME = /sig|sign|hash|token|digest/i;
 const HASH_ALGOS = [
@@ -45,7 +46,9 @@ function isRawReflection(body, payload) {
 export async function forgeAndScan(form, { onResponse } = {}) {
   const findings = [];
   for (const field of form.textFields) {
-    for (const payload of PROBE_PAYLOADS) {
+    for (const template of PROBE_PAYLOADS) {
+      const canary = String(Math.floor(100000000 + Math.random() * 900000000));
+      const payload = withCanary(template, canary);
       for (const algo of form.algos) {
         for (const build of CONSTRUCTIONS) {
           const sig = createHash(algo).update(build(field, payload)).digest('hex');
@@ -77,9 +80,10 @@ export async function forgeAndScan(form, { onResponse } = {}) {
             vulnerable: true,
             context: detectContext(res.body, idx),
             payload,
+            canary,
             url: form.method === 'POST' ? form.action : res.url,
             viaSignature: true,
-            candidates: form.method === 'POST' ? [] : [{ url: res.url, payload, context: detectContext(res.body, idx) }],
+            candidates: form.method === 'POST' ? [] : [{ url: res.url, payload, canary, context: detectContext(res.body, idx) }],
           });
           return findings;
         }

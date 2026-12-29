@@ -130,7 +130,7 @@ export function extractParamsFromJs(js) {
     /\$_(?:GET|POST|REQUEST)\[['"]([A-Za-z_][\w-]*)['"]\]/g,
     /searchParams\.get\(['"]([A-Za-z_][\w-]*)['"]\)/g,
     /new\s+URLSearchParams\([^)]*\)\.get\(\s*['"]([A-Za-z_][\w-]*)['"]/g,
-    /getParameterByName\(['"]([A-Za-z_][\w-]*)['"]/g,
+    /getParameterByName\(['"]([A-Za-z_][\w-]*)['"]\)/g,
     /['"`][^'"`\n]*[?&]([A-Za-z_][\w-]{1,})=/g,
   ];
   for (const re of patterns) {
@@ -172,6 +172,29 @@ function callSnippet(js, start) {
   return js.slice(start, start + 1200);
 }
 
+function apiRequestFormat(snippet, method) {
+  const explicitType = snippet.match(/content-type['"]?\s*:\s*['"]([^'"]+)['"]/i)?.[1]
+    || snippet.match(/contentType\s*:\s*['"]([^'"]+)['"]/i)?.[1];
+  let bodyFormat = 'unknown';
+  if (/JSON\.stringify\s*\(/.test(snippet)) bodyFormat = 'application/json';
+  else if (/new\s+FormData\s*\(/.test(snippet)) bodyFormat = 'multipart/form-data';
+  else if (/new\s+URLSearchParams\s*\(/.test(snippet) || /\$\.ajax\s*\(/.test(snippet)) bodyFormat = 'application/x-www-form-urlencoded';
+  else if (/\baxios\.(?:post|put|patch|delete)\s*\(/i.test(snippet)) bodyFormat = 'application/json';
+  const normalizedExplicitType = explicitType?.split(';')[0].toLowerCase() || null;
+  const inferredType = normalizedExplicitType || (bodyFormat === 'multipart/form-data'
+    ? 'multipart/form-data'
+    : bodyFormat === 'application/x-www-form-urlencoded'
+      ? 'application/x-www-form-urlencoded'
+      : bodyFormat === 'application/json' && /\baxios\./i.test(snippet)
+        ? 'application/json'
+        : 'text/plain');
+  return {
+    enctype: method === 'GET' && bodyFormat === 'unknown' ? null : inferredType,
+    contentType: explicitType || inferredType,
+    bodyFormat,
+  };
+}
+
 export function extractApiCalls(js, baseUrl) {
   const calls = new Map();
   const origin = new URL(baseUrl).origin;
@@ -187,13 +210,23 @@ export function extractApiCalls(js, baseUrl) {
     if (url.origin !== origin || !['http:', 'https:'].includes(url.protocol)) return;
     url.hash = '';
     method = method.toUpperCase();
-    const key = `${method} ${url.toString()}`;
-    const existing = calls.get(key) || { url: url.toString(), method, fields: new Set(), values: {} };
+    const format = apiRequestFormat(snippet, method);
+    const key = `${method} ${url.toString()} ${format.contentType || ''} ${format.bodyFormat}`;
+    const existing = calls.get(key) || {
+      url: url.toString(),
+      method,
+      fields: new Set(),
+      values: {},
+      enctype: format.enctype,
+      contentType: format.contentType,
+      bodyFormat: format.bodyFormat,
+    };
     for (const field of url.searchParams.keys()) existing.fields.add(field);
     const objectPatterns = [
       /JSON\.stringify\(\s*\{([\s\S]*?)\}\s*\)/g,
       /(?:data|body)\s*:\s*\{([\s\S]*?)\}/g,
       /\(\s*['"][^'"]+['"]\s*,\s*\{([\s\S]*?)\}/g,
+      /(?:URLSearchParams|FormData)\s*\(\s*\{([\s\S]*?)\}\s*\)/g,
     ];
     for (const pattern of objectPatterns) {
       for (const object of snippet.matchAll(pattern)) {
@@ -210,6 +243,19 @@ export function extractApiCalls(js, baseUrl) {
             existing.values[entry[1]] = entry[2];
           }
         }
+      }
+    }
+    for (const append of snippet.matchAll(/\.append\(\s*['"]([^'"]+)['"]/g)) existing.fields.add(append[1]);
+    for (const append of snippet.matchAll(/\.append\(\s*['"]([^'"]+)['"]\s*,\s*(['"])(.*?)\2/g)) {
+      existing.fields.add(append[1]);
+      existing.values[append[1]] = append[3];
+    }
+    if (format.bodyFormat === 'application/x-www-form-urlencoded') {
+      const rawBody = snippet.match(/(?:body|data)\s*:\s*['"]([^'"]+)['"]/i)?.[1];
+      if (rawBody) {
+        try {
+          for (const field of new URLSearchParams(rawBody).keys()) existing.fields.add(field);
+        } catch {}
       }
     }
     calls.set(key, existing);

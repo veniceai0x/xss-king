@@ -36,7 +36,7 @@ export async function discoverParams(baseUrl, preFetched = null) {
   for (const s of scripts) {
     for (const p of extractParamsFromJs(s.code)) jsParams.add(p);
     for (const api of extractApiCalls(s.code, baseUrl)) {
-      const key = `${api.method} ${api.url}`;
+      const key = `${api.method} ${api.url} ${api.contentType || api.enctype || ''} ${api.bodyFormat || ''}`;
       const existing = apis.get(key);
       if (existing) {
         existing.fields = [...new Set([...existing.fields, ...api.fields])];

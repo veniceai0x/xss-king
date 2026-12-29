@@ -134,33 +134,30 @@ function formEntries(form, target, value) {
 function formRequest(form, target, value) {
   const entries = formEntries(form, target, value);
   const method = form.method || 'POST';
-  const enctype = (form.enctype || form.contentType || 'application/x-www-form-urlencoded').toLowerCase().split(';')[0];
-  if (enctype === 'application/json') {
-    return {
-      method,
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(Object.fromEntries(entries)),
-    };
-  }
-  if (enctype === 'multipart/form-data') {
+  const contentType = form.contentType || form.enctype || 'application/x-www-form-urlencoded';
+  const enctype = contentType.toLowerCase().split(';')[0];
+  const format = (form.bodyFormat || enctype).toLowerCase();
+  const jsonFormat = format === 'application/json' || format === 'json' || /^application\/[\w.-]+\+json$/.test(format);
+  let body;
+  if (jsonFormat) {
+    body = JSON.stringify(Object.fromEntries(entries));
+  } else if (format === 'multipart/form-data' || format === 'multipart') {
     const data = new FormData();
     for (const [field, fieldValue] of entries) data.append(field, String(fieldValue));
     return { method, body: data };
+  } else if (format === 'text/plain' || format === 'text') {
+    body = entries.map(([field, fieldValue]) => `${field}=${fieldValue}`).join('\r\n');
+  } else if (format === 'application/x-www-form-urlencoded' || format === 'form') {
+    const data = new URLSearchParams();
+    for (const [field, fieldValue] of entries) data.append(field, String(fieldValue));
+    body = data.toString();
+  } else {
+    return null;
   }
-  if (enctype === 'text/plain') {
-    return {
-      method,
-      headers: { 'content-type': 'text/plain' },
-      body: entries.map(([field, fieldValue]) => `${field}=${fieldValue}`).join('\r\n'),
-    };
-  }
-  if (enctype !== 'application/x-www-form-urlencoded') return null;
-  const data = new URLSearchParams();
-  for (const [field, fieldValue] of entries) data.append(field, String(fieldValue));
   return {
     method,
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: data.toString(),
+    headers: enctype === 'multipart/form-data' ? {} : { 'content-type': contentType },
+    body,
   };
 }
 
@@ -174,7 +171,8 @@ export async function scanPostParam(form, field, { onResponse } = {}) {
   };
   const result = await probeAndVerify(send, () => form.action, onResponse, payloadVariantsFor);
 
-  for (const payload of (form.skipStoredCheck ? [] : uniquePayloads(payloadVariantsFor('html').slice(0, 2)))) {
+  const checkStored = !form.skipStoredCheck && (form.method || 'POST') === 'POST';
+  for (const payload of (checkStored ? uniquePayloads(payloadVariantsFor('html').slice(0, 2)) : [])) {
     const submit = await send(payload);
     if (!submit.ok) continue;
     onResponse?.(submit.body);
@@ -274,10 +272,13 @@ export async function scanApis(apis, { limit = 5, onResponse, fingerprint = fals
       const results = await scanParams(api.url, [field], { limit: 1, onResponse, fingerprint });
       return results[0] ? { ...results[0], api: true } : null;
     }
+    if (!api.enctype || !api.bodyFormat || api.bodyFormat === 'unknown') return null;
     const result = await scanPostParam({
       action: api.url,
       method: api.method,
-      enctype: 'application/json',
+      enctype: api.enctype,
+      contentType: api.contentType,
+      bodyFormat: api.bodyFormat,
       fields: api.fields,
       values: api.values || {},
       types: {},

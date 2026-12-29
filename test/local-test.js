@@ -546,6 +546,48 @@ try {
   assert.ok(forged.some((r) => r.vulnerable && r.viaSignature), 'forged signature should yield reflected XSS');
   console.log('PASS signature: client-side signature forging detects reflected XSS');
 
+  const { c, badge } = await import('../src/modules/output.js');
+  process.env.NO_COLOR = '1';
+  assert.equal(c.green('x'), 'x', 'colors disabled with NO_COLOR');
+  assert.equal(badge('+', 'ok'), '[+]', 'badge plain when colors disabled');
+  delete process.env.NO_COLOR;
+  console.log('PASS output: color helpers respect NO_COLOR and TTY');
+
+  const fp = await import('../src/modules/fingerprint.js');
+  assert.equal(fp.classifyCharReflection('Hello xkm123< world', 'xkm123', '<'), 'raw', 'raw char detected');
+  assert.equal(fp.classifyCharReflection('Hello xkm123&lt; world', 'xkm123', '<'), 'html', 'HTML-encoded char detected');
+  assert.equal(fp.classifyCharReflection('Hello xkm123%3C world', 'xkm123', '<'), 'url', 'URL-encoded char detected');
+  assert.equal(fp.analyzeMarkerReflection('Hello xkmabc', 'xkmabc').reflected, true, 'raw marker reflection');
+  assert.equal(fp.analyzeMarkerReflection('Hello xkm&lt;abc', 'xkm<abc').encoding, 'html', 'HTML-encoded marker');
+  const prof = { blocked: false, raw: ['a'], stripped: ['<'], encoded: { '>': 'html' }, chars: {} };
+  assert.equal(fp.payloadBlockedByProfile('<script>', prof), true, 'payload with stripped char blocked');
+  assert.equal(fp.payloadBlockedByProfile('hello', prof), false, 'clean payload allowed');
+  assert.equal(fp.filterPayloadsByProfile(['<script>alert(1)</script>', 'plain'], prof).length, 1, 'payload list filtered');
+  assert.ok(fp.describeProfile(prof).includes('stripped'), 'profile description mentions stripped');
+  console.log('PASS fingerprint: reflection classification and profile filtering');
+
+  const sanitizedFindings = scanDomXss([
+    {
+      url: 'http://x/sanitized.js',
+      code: 'var d = escapeHtml(location.hash); element.innerHTML = d;',
+    },
+  ]);
+  const san = sanitizedFindings.find((f) => f.sink === 'innerHTML');
+  assert.ok(san, 'sanitized flow still detected as candidate');
+  assert.equal(san.confidence, 'low', 'sanitized flow marked low confidence');
+  assert.equal(san.sanitized, true, 'sanitized flag set');
+
+  const unsanitizedFindings = scanDomXss([
+    {
+      url: 'http://x/raw.js',
+      code: 'var d = location.hash; element.innerHTML = d;',
+    },
+  ]);
+  const raw = unsanitizedFindings.find((f) => f.sink === 'innerHTML');
+  assert.equal(raw.confidence, 'high', 'unsanitized flow marked high confidence');
+  assert.equal(raw.sanitized, false, 'sanitized flag false for raw flow');
+  console.log('PASS dom: sanitizer-aware confidence downgrade');
+
   console.log('\nAll tests passed.');
 } finally {
   server.close();

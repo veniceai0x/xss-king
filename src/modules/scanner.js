@@ -1,6 +1,7 @@
 import { request, buildUrl, mapLimit } from '../core/requester.js';
 import { detectContext } from '../core/context.js';
 import { payloadsFor, overlongEncode } from '../core/generator.js';
+import { analyzeMarkerReflection, fingerprintFilters, filterPayloadsByProfile, describeProfile } from './fingerprint.js';
 
 export const RAW_PREFIX = '\u0000xkm-raw\u0000';
 
@@ -15,11 +16,12 @@ function isRawReflection(body, payload) {
   return false;
 }
 
-async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payloadsFor, { overlong = false } = {}) {
+async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payloadsFor, { overlong = false, fingerprint = false } = {}) {
   const marker = `xkm${Math.random().toString(36).slice(2)}`;
   const probe = await send(marker);
   if (!probe.ok) return null;
   onResponse?.(probe.body);
+  const reflection = analyzeMarkerReflection(probe.body, marker);
   const indices = [];
   let idx = probe.body.indexOf(marker);
   while (idx !== -1 && indices.length < 5) {
@@ -28,10 +30,18 @@ async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payload
   }
   if (indices.length === 0) return null;
   const contexts = [...new Set(indices.map((i) => detectContext(probe.body, i)))];
+
+  let profile = null;
+  if (fingerprint) {
+    profile = await fingerprintFilters(send);
+  }
+
   const candidates = [];
   const collect = async (mode) => {
     for (const context of contexts) {
-      for (const payload of payloadFn(context)) {
+      let payloads = payloadFn(context);
+      if (profile) payloads = filterPayloadsByProfile(payloads, profile);
+      for (const payload of payloads) {
         if (candidates.length >= 10) return;
         let value = payload;
         if (mode === 'double') value = encodeURIComponent(payload);
@@ -54,26 +64,30 @@ async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payload
   await collect('raw');
   if (candidates.length === 0) await collect('double');
   if (candidates.length === 0 && overlong) await collect('overlong');
-  if (candidates.length === 0) return { context: contexts[0], vulnerable: false, url: evidenceUrl(marker) };
+  if (candidates.length === 0)
+    return { context: contexts[0], vulnerable: false, url: evidenceUrl(marker), reflection, filterProfile: profile, profileDescription: profile ? describeProfile(profile) : undefined };
   const first = candidates[0];
   return {
     context: first.context,
     payload: first.payload,
     vulnerable: true,
     url: first.url,
+    reflection,
+    filterProfile: profile,
+    profileDescription: profile ? describeProfile(profile) : undefined,
     ...(first.doubleEncoded ? { doubleEncoded: true } : {}),
     candidates,
   };
 }
 
-export async function scanParam(baseUrl, param, { onResponse } = {}) {
+export async function scanParam(baseUrl, param, { onResponse, fingerprint = false } = {}) {
   const rawUrl = (raw) => `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${param}=${raw}`;
   const result = await probeAndVerify(
     (value) => (value.startsWith(RAW_PREFIX) ? request(rawUrl(value.slice(RAW_PREFIX.length))) : request(buildUrl(baseUrl, param, value))),
     (value) => (value.startsWith(RAW_PREFIX) ? rawUrl(value.slice(RAW_PREFIX.length)) : buildUrl(baseUrl, param, value)),
     onResponse,
     payloadsFor,
-    { overlong: true }
+    { overlong: true, fingerprint }
   );
   if (!result) return null;
   return { param, ...result };
@@ -127,13 +141,13 @@ export async function scanPostParam(form, field, { onResponse } = {}) {
   return { param: field, form: form.action, method: 'POST', ...result };
 }
 
-export async function scanParams(baseUrl, params, { limit = 5, onResponse } = {}) {
+export async function scanParams(baseUrl, params, { limit = 5, onResponse, fingerprint = false } = {}) {
   const findings = [];
   let next = 0;
   async function worker() {
     while (next < params.length) {
       const param = params[next++];
-      const result = await scanParam(baseUrl, param, { onResponse });
+      const result = await scanParam(baseUrl, param, { onResponse, fingerprint });
       if (result) findings.push(result);
     }
   }

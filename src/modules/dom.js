@@ -43,6 +43,26 @@ const SINK_GROUPS = {
   ],
 };
 
+const SANITIZER_PATTERNS = [
+  /escapeHtml/,
+  /escapeHTML/,
+  /htmlEncode/,
+  /encodeHtml/,
+  /encodeURIComponent/,
+  /encodeURI\(/,
+  /DOMPurify\.sanitize/,
+  /\bsanitize\w*\(/,
+  /\bsanitise\w*\(/,
+  /\bclear\w*\(/,
+  /textContent\s*=/,
+  /createTextNode/,
+  /\.innerText\s*=/,
+];
+
+function isSanitizerCall(expr) {
+  return SANITIZER_PATTERNS.some((re) => re.test(expr));
+}
+
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -53,6 +73,7 @@ function containsVar(text, v) {
 
 function findTaintedVars(js, groups, paramNames = []) {
   const tainted = new Map();
+  const sanitized = new Set();
   const sourceRegex = [...groups].filter((g) => GROUP_SOURCES[g]).map((g) => GROUP_SOURCES[g]).join('|');
   const sourceRe = sourceRegex ? new RegExp(sourceRegex) : null;
 
@@ -128,6 +149,15 @@ function findTaintedVars(js, groups, paramNames = []) {
     }
     return null;
   };
+  const rhsSanitized = (rhs) => {
+    for (const [v] of tainted) {
+      if (containsVar(rhs, v)) {
+        const idx = rhs.indexOf(v);
+        if (idx > 0 && isSanitizerCall(rhs.slice(0, idx))) return true;
+      }
+    }
+    return isSanitizerCall(rhs);
+  };
   let changed = true;
   let rounds = 0;
   while (changed && rounds < 5) {
@@ -143,9 +173,14 @@ function findTaintedVars(js, groups, paramNames = []) {
     for (const m of js.matchAll(exprRe)) {
       const [, lhs, rhs] = m;
       if (tainted.has(lhs)) continue;
-      const src = rhsTainted(rhs);
+      let src = rhsTainted(rhs);
+      if (!src && sourceRe) {
+        const direct = rhs.match(sourceRe);
+        if (direct) src = direct[0];
+      }
       if (src) {
         tainted.set(lhs, src);
+        if (rhsSanitized(rhs)) sanitized.add(lhs);
         changed = true;
       }
     }
@@ -156,6 +191,7 @@ function findTaintedVars(js, groups, paramNames = []) {
       const src = rhsTainted(rhs);
       if (src) {
         tainted.set(lhs, src);
+        if (rhsSanitized(rhs)) sanitized.add(lhs);
         changed = true;
       }
     }
@@ -193,6 +229,7 @@ function findTaintedVars(js, groups, paramNames = []) {
         }
         if (isTainted) {
           taintedFunctions.add(fname);
+          if (isSanitizerCall(ret)) sanitized.add(fname);
           changed = true;
         }
       }
@@ -200,15 +237,16 @@ function findTaintedVars(js, groups, paramNames = []) {
       for (const m of js.matchAll(callRe)) {
         if (taintedFunctions.has(m[2]) && !tainted.has(m[1])) {
           tainted.set(m[1], `${m[2]}()`);
+          if (sanitized.has(m[2])) sanitized.add(m[1]);
           changed = true;
         }
       }
     }
   }
-  return { tainted, sourceRe };
+  return { tainted, sourceRe, sanitized };
 }
 
-function findDangerousSinks(js, tainted, sourceRe, sinkPatterns) {
+function findDangerousSinks(js, tainted, sourceRe, sinkPatterns, sanitized = new Set()) {
   const findings = [];
   for (const { name, re, skipIf } of sinkPatterns) {
     for (const m of js.matchAll(re)) {
@@ -216,19 +254,24 @@ function findDangerousSinks(js, tainted, sourceRe, sinkPatterns) {
       if (skipIf && skipIf.test(rhs)) continue;
       let source = null;
       let variable = null;
+      let isSanitized = false;
       for (const [v, src] of tainted) {
         if (containsVar(rhs, v)) {
           variable = v;
           source = src;
+          if (sanitized.has(v)) isSanitized = true;
           break;
         }
       }
       if (!source && sourceRe) {
         const direct = rhs.match(sourceRe);
-        if (direct) source = direct[0];
+        if (direct) {
+          source = direct[0];
+          if (isSanitizerCall(rhs)) isSanitized = true;
+        }
       }
       if (source) {
-        findings.push({ sink: name, source, variable, snippet: m[0].slice(0, 120) });
+        findings.push({ sink: name, source, variable, sanitized: isSanitized, snippet: m[0].slice(0, 120) });
       }
     }
   }
@@ -250,9 +293,9 @@ export function scanDomXss(scripts, options = {}) {
   for (const s of scripts) {
     const minified = isMinified(s.code);
     if (minified && !includeMinified) continue;
-    const { tainted, sourceRe } = findTaintedVars(s.code, groups, options.paramNames || []);
-    for (const f of findDangerousSinks(s.code, tainted, sourceRe, sinkPatterns)) {
-      const lowConfidence = minified || f.source.includes('postMessage');
+    const { tainted, sourceRe, sanitized } = findTaintedVars(s.code, groups, options.paramNames || []);
+    for (const f of findDangerousSinks(s.code, tainted, sourceRe, sinkPatterns, sanitized)) {
+      const lowConfidence = minified || f.source.includes('postMessage') || f.sanitized;
       findings.push({ ...f, script: s.url, confidence: lowConfidence ? 'low' : 'high' });
     }
   }

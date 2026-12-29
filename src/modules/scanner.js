@@ -1,6 +1,6 @@
 import { request, buildUrl, mapLimit } from '../core/requester.js';
 import { detectContext } from '../core/context.js';
-import { payloadsFor, overlongEncode } from '../core/generator.js';
+import { payloadsFor, payloadVariantsFor, withCanary, overlongEncode } from '../core/generator.js';
 import { analyzeMarkerReflection, fingerprintFilters, filterPayloadsByProfile, describeProfile } from './fingerprint.js';
 
 export const RAW_PREFIX = '\u0000xkm-raw\u0000';
@@ -18,6 +18,7 @@ function isRawReflection(body, payload) {
 
 async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payloadsFor, { overlong = false, fingerprint = false } = {}) {
   const marker = `xkm${Math.random().toString(36).slice(2)}`;
+  const canary = String(Math.floor(100000000 + Math.random() * 900000000));
   const probe = await send(marker);
   if (!probe.ok) return null;
   onResponse?.(probe.body);
@@ -39,7 +40,7 @@ async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payload
   const candidates = [];
   const collect = async (mode) => {
     for (const context of contexts) {
-      let payloads = payloadFn(context);
+      let payloads = payloadFn(context).map((payload) => withCanary(payload, canary));
       if (profile) payloads = filterPayloadsByProfile(payloads, profile);
       for (const payload of payloads) {
         if (candidates.length >= 10) return;
@@ -53,6 +54,7 @@ async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payload
           candidates.push({
             context,
             payload,
+            canary,
             url: evidenceUrl(value),
             ...(mode === 'double' ? { doubleEncoded: true } : {}),
             ...(mode === 'overlong' ? { overlong: true } : {}),
@@ -70,6 +72,7 @@ async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payload
   return {
     context: first.context,
     payload: first.payload,
+    canary,
     vulnerable: true,
     url: first.url,
     reflection,
@@ -86,16 +89,18 @@ export async function scanParam(baseUrl, param, { onResponse, fingerprint = fals
     (value) => (value.startsWith(RAW_PREFIX) ? request(rawUrl(value.slice(RAW_PREFIX.length))) : request(buildUrl(baseUrl, param, value))),
     (value) => (value.startsWith(RAW_PREFIX) ? rawUrl(value.slice(RAW_PREFIX.length)) : buildUrl(baseUrl, param, value)),
     onResponse,
-    payloadsFor,
+    payloadVariantsFor,
     { overlong: true, fingerprint }
   );
   if (!result) return null;
-  return { param, ...result };
+  const control = new URL(baseUrl);
+  control.searchParams.delete(param);
+  return { param, controlUrl: control.toString(), ...result };
 }
 
 export async function scanPostParam(form, field, { onResponse } = {}) {
-  const uniq = `xkm${Math.random().toString(36).slice(2)}`;
-  const uniquePayloads = (list) => list.map((p) => p.replace(/alert\(1\)/g, `alert('${uniq}')`));
+  const uniq = String(Math.floor(100000000 + Math.random() * 900000000));
+  const uniquePayloads = (list) => list.map((p) => withCanary(p, uniq));
   const send = (value) => {
     const data = new URLSearchParams();
     for (const f of form.fields) {
@@ -112,9 +117,9 @@ export async function scanPostParam(form, field, { onResponse } = {}) {
       body: data.toString(),
     });
   };
-  const result = await probeAndVerify(send, () => `${form.action} (POST field: ${field})`, onResponse, (ctx) => uniquePayloads(payloadsFor(ctx)));
+  const result = await probeAndVerify(send, () => `${form.action} (POST field: ${field})`, onResponse, payloadVariantsFor);
 
-  for (const payload of uniquePayloads(payloadsFor('html').slice(0, 2))) {
+  for (const payload of uniquePayloads(payloadVariantsFor('html').slice(0, 2))) {
     const submit = await send(payload);
     if (!submit.ok) continue;
     onResponse?.(submit.body);
@@ -183,7 +188,8 @@ export async function scanParamNames(baseUrl, params, { limit = 3, maxNames = 10
       const idx = probe.body.indexOf(marker);
       if (idx === -1) continue;
       const context = detectContext(probe.body, idx);
-      const payloads = [...payloadsFor(context), ...NAME_EXPRESSION_PAYLOADS];
+      const canary = String(Math.floor(100000000 + Math.random() * 900000000));
+      const payloads = [...payloadVariantsFor(context), ...NAME_EXPRESSION_PAYLOADS].map((p) => withCanary(p, canary));
       let matched = 0;
       for (const payload of payloads) {
         if (matched >= 3) break;
@@ -192,7 +198,7 @@ export async function scanParamNames(baseUrl, params, { limit = 3, maxNames = 10
         if (!res.ok) continue;
         onResponse?.(res.body);
         if (isRawReflection(res.body, payload)) {
-          findings.push({ param: payload, triggerParam: trigger, viaName: true, context, vulnerable: true, url });
+          findings.push({ param: payload, payload, canary, triggerParam: trigger, viaName: true, context, vulnerable: true, url });
           matched++;
         }
       }

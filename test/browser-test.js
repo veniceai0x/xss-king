@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser, renderPage, verifyXss, crawlRendered, submitFormAndVerify } from '../src/modules/browser.js';
+import { launchBrowser, renderPage, verifyXss, verifyXssWithEvidence, payloadCanary, crawlRendered, submitFormAndVerify } from '../src/modules/browser.js';
 import { scanParam } from '../src/modules/scanner.js';
 import { buildUrl } from '../src/core/requester.js';
+import { payloadVariantsFor, withCanary } from '../src/core/generator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(__dirname, '../src/cli.js');
@@ -48,9 +49,18 @@ const server = http.createServer((req, res) => {
     res.end(`<html><body><h1>Hey ${q}</h1><form><input name="q"></form></body></html>`);
     return;
   }
+  if (u.pathname === '/script-string') {
+    const c = u.searchParams.get('c') || '';
+    res.end(`<html><body><script>var company = '${c}';</script></body></html>`);
+    return;
+  }
   if (u.pathname === '/safe') {
     const name = (u.searchParams.get('name') || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     res.end(`<html><body><p>Hello ${name}</p></body></html>`);
+    return;
+  }
+  if (u.pathname === '/noisy') {
+    res.end('<html><body><script>alert(1)</script><p>Noisy page</p></body></html>');
     return;
   }
   if (u.pathname === '/form-page') {
@@ -109,6 +119,40 @@ try {
   const verified = await verifyXss(session.context, result.url);
   assert.equal(verified, true, 'alert payload should execute in browser');
   console.log('PASS browser: live verification confirms execution');
+
+  const canaryPayload = '<script>alert(123456)</script>';
+  assert.equal(payloadCanary(canaryPayload), '123456', 'numeric canary should be extracted');
+  const canaryUrl = buildUrl(`${base}/search`, 'q', canaryPayload);
+  const canaryEvidence = await verifyXssWithEvidence(session.context, canaryUrl, {
+    expected: '123456',
+    controlUrl: `${base}/search`,
+    repeats: 2,
+  });
+  assert.equal(canaryEvidence.fired, true, 'matching canary should execute repeatedly');
+  assert.equal(canaryEvidence.verified, 2, 'both attack attempts should be recorded');
+  assert.equal(canaryEvidence.attempts[0].kind, 'control', 'control attempt should be recorded first');
+  console.log('PASS browser: canary matching, control check, and repeat verification');
+
+  const escapedVariant = payloadVariantsFor('script-string:single').find((p) =>
+    p.startsWith("';") && p.includes(String.fromCharCode(92) + 'u0061lert')
+  );
+  const escapedPayload = withCanary(escapedVariant, '123457');
+  assert.ok(escapedPayload.includes('123457'), 'Unicode variant should receive the canary');
+  const escapedEvidence = await verifyXssWithEvidence(session.context, buildUrl(`${base}/script-string`, 'c', escapedPayload), {
+    expected: '123457',
+    controlUrl: `${base}/script-string`,
+    repeats: 1,
+  });
+  assert.equal(escapedEvidence.fired, true, 'Unicode-escaped JavaScript variant should execute');
+  console.log('PASS browser: context-valid Unicode variant executes with canary');
+
+  const noisyEvidence = await verifyXssWithEvidence(session.context, `${base}/noisy`, {
+    expected: '123456',
+    repeats: 2,
+  });
+  assert.equal(noisyEvidence.fired, false, 'unrelated alert must not confirm XSS');
+  assert.ok(noisyEvidence.attempts.some((a) => a.dialogs.some((d) => d.matched === false)), 'unrelated dialog should be recorded as non-matching');
+  console.log('PASS browser: unrelated dialogs do not create false positives');
 
   const safeUrl = buildUrl(`${base}/safe`, 'name', '<script>alert(1)</script>');
   const safeVerified = await verifyXss(session.context, safeUrl);

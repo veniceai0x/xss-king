@@ -271,7 +271,10 @@ function findDangerousSinks(js, tainted, sourceRe, sinkPatterns, sanitized = new
         }
       }
       if (source) {
-        findings.push({ sink: name, source, variable, sanitized: isSanitized, snippet: m[0].slice(0, 120) });
+        const before = js.slice(0, m.index);
+        const line = before.split('\n').length;
+        const column = m.index - before.lastIndexOf('\n');
+        findings.push({ sink: name, source, variable, sanitized: isSanitized, line, column, snippet: m[0].slice(0, 120) });
       }
     }
   }

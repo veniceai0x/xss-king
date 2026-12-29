@@ -38,6 +38,24 @@ export function payloadsFor(context) {
   return [...(payloads[context] || payloads.html), ...(extraPayloads[context] || [])];
 }
 
+export function withCanary(payload, canary) {
+  const value = String(canary).replace(/\D/g, '') || '1';
+  return payload
+    .replace(/alert\(\s*1\s*\)/g, `alert(${value})`)
+    .replace(/\\u0061lert\(\s*1\s*\)/g, `\\u0061lert(${value})`);
+}
+
+export function payloadVariantsFor(context) {
+  const base = payloadsFor(context);
+  const variants = [...base];
+  if (context === 'script' || context?.startsWith('script-string:')) {
+    for (const payload of base) {
+      variants.push(payload.replace(/alert\(1\)/g, '\\u0061lert(1)'));
+    }
+  }
+  return [...new Set(variants)];
+}
+
 export function overlongEncode(payload) {
   return encodeURIComponent(payload)
     .replace(/%3C/gi, '%C0%BC')

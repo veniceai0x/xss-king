@@ -19,8 +19,10 @@ An advanced, context-aware XSS scanner CLI with automatic parameter discovery, h
 | Sanitizer-aware DOM analysis | Detects tainted data flowing through sanitizers (`escapeHtml`, `encodeURIComponent`, `DOMPurify`, `textContent`, …) and downgrades those findings to low confidence, reducing false positives |
 | Client-side signatures | Detects hash-based hidden signature fields and forges valid signatures (SHA-256/SHA-1/MD5, multiple encodings) |
 | CSP awareness | Parses meta/header CSP, reports the effective script policy (inline blocked/allowed, external hosts, `data:` allowance) and detects server error disclosure (FreeMarker/SSTI surface) |
-| Browser verification | Headless Chromium confirms execution; tries **all** reflection candidates until one executes |
-| Browser form submission | Fills and submits real forms in the browser so client-side JS runs, then verifies the result page |
+| Browser verification | Headless Chromium confirms execution with per-probe numeric canaries, dialog-message matching, clean-control checks, and repeated attempts |
+| Context-validated variants | Deterministic JavaScript Unicode-escape variants complement the curated HTML/attribute payloads; every candidate still requires reflection and execution checks |
+| Evidence reporting | JSON and HTML reports include control/attack attempts, dialog messages, repeat counts, and DOM source line/column locations |
+| Browser form submission | Fills and submits real forms in the browser so client-side JS runs, then verifies the result page with a canary |
 | Reports | Console output plus a self-contained HTML report with evidence links |
 
 ## Installation
@@ -51,8 +53,11 @@ export XSS_KING_BROWSER_IGNORE_CERT=1
 # One-command scan of a bare domain (auto-crawls up to 5 same-origin pages)
 node src/cli.js example.com
 
-# Full scan with browser verification
+# Full scan with browser verification (two consecutive canary executions)
 node src/cli.js https://target.example --browser
+
+# Require three consecutive executions for higher confidence
+node src/cli.js https://target.example --browser --verify-repeats 3
 
 # Crawl up to 10 pages with JS rendering
 node src/cli.js https://target.example --browser --crawl 10
@@ -82,6 +87,7 @@ node src/cli.js https://target.example -r ./my-report
 | `-r, --report <dir>` | Report output dir (default `reports/`) |
 | `--no-report` | Disable automatic report writing |
 | `--verified-only` | Only show browser-verified findings — hides unconfirmed candidates and excluded results from console and report |
+| `--verify-repeats <n>` | Require n consecutive canary executions in browser mode (default 2, maximum 5) |
 | `--crawl [n]` | Crawl up to n same-origin pages (default 5) |
 | `--no-crawl` | Disable crawling |
 | `--hidden-pages <n>` | Pages to probe for hidden params (default 1) |
@@ -105,14 +111,20 @@ node src/cli.js https://target.example -r ./my-report
 1. **Discover** — fetch the page, extract HTML/JS parameters, probe a wordlist for hidden parameters.
 2. **Analyze** — static DOM XSS taint tracking over inline/external scripts with sanitizer detection (flows through `escapeHtml`/`encodeURIComponent`/`DOMPurify`/`textContent` are downgraded to low confidence); CSP policy parsing; server error disclosure detection.
 3. **Scan** — context-aware payload probes per parameter and per form (GET actions, POST forms), param-name injection probes, double-encoding and overlong UTF-8 bypass passes, optional filter/WAF fingerprinting (`--fingerprint`) that classifies per-character reflection and skips blocked payloads, file-upload audits, and client-side signature forging.
-4. **Verify (browser mode)** — every raw-reflection candidate is loaded in headless Chromium; all candidates are tried until one executes. Forms are additionally filled and submitted in the browser so client-side JavaScript runs naturally, and the result page is checked for execution.
-5. **Report** — console summary plus an HTML/JSON report with evidence URLs and VERIFIED/VULNERABLE badges.
+4. **Verify (browser mode)** — every raw-reflection candidate is loaded in headless Chromium. A numeric canary is embedded in each payload and matched against dialog messages, so unrelated page alerts do not count. GET candidates also receive a clean-control check, and the default oracle requires two consecutive executions (`--verify-repeats` can raise this to five). Forms are filled and submitted in the browser with canary matching as well.
+5. **Report** — console summary plus an HTML/JSON report with evidence URLs, control/attack attempts, dialog messages, verification counts, and DOM source locations.
+
+## Research-informed design
+
+- [GenXSS (arXiv:2504.08176)](https://arxiv.org/html/2504.08176v1) inspired validated, context-aware payload variants. XSS-King uses deterministic variants and requires execution evidence rather than trusting generated text.
+- [BugBunny](https://bugbunny.ai) inspired repeatable verification, black/white-box evidence, and actionable reporting.
+- [Armur AI / Pentest-Swarm](https://github.com/Armur-Ai/Pentest-Swarm-AI) inspired non-LLM verification oracles and evidence-backed follow-up. XSS-King keeps those checks local and does not require an LLM API key.
 
 ## Output meanings
 
 Console output is colorized in a terminal (green = verified, yellow = candidates, gray = excluded; disabled when piped or with `NO_COLOR=1`).
 
-- `[+] Verified in browser (payload executed)` — payload **executed** in a real browser. Highest confidence.
+- `[+] Verified in browser (n/n canary executions)` — the same payload canary **executed repeatedly** in a real browser, with a clean control where applicable. Highest confidence.
 - `[+] VERIFIED via browser form submission` — execution confirmed via real form submit.
 - `[+] XSS ...` / `VULNERABLE` — raw reflection found, but execution was **not** confirmed (may be blocked by CSP, encoding, or context).
 - `[?] Reflected but did not execute in browser (excluded)` — browser verification ran and **failed for every candidate**; the finding is **demoted** from vulnerable to excluded (false positive for this target).

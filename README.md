@@ -79,6 +79,7 @@ node src/cli.js https://target.example -r ./my-report
 | `-w, --wordlist <file>` | Parameter wordlist for hidden param probing (default `data/params.txt`) |
 | `-r, --report <dir>` | Report output dir (default `reports/`) |
 | `--no-report` | Disable automatic report writing |
+| `--verified-only` | Only show browser-verified findings — hides unconfirmed candidates and excluded results from console and report |
 | `--crawl [n]` | Crawl up to n same-origin pages (default 5) |
 | `--no-crawl` | Disable crawling |
 | `--hidden-pages <n>` | Pages to probe for hidden params (default 1) |
@@ -106,11 +107,16 @@ node src/cli.js https://target.example -r ./my-report
 
 ## Output meanings
 
+Console output is colorized in a terminal (green = verified, yellow = candidates, gray = excluded; disabled when piped or with `NO_COLOR=1`).
+
 - `[+] Verified in browser (payload executed)` — payload **executed** in a real browser. Highest confidence.
+- `[+] VERIFIED via browser form submission` — execution confirmed via real form submit.
 - `[+] XSS ...` / `VULNERABLE` — raw reflection found, but execution was **not** confirmed (may be blocked by CSP, encoding, or context).
-- `[?] Reflected but did not execute in browser` — reflected safely or blocked; kept as an unconfirmed candidate.
+- `[?] Reflected but did not execute in browser (excluded)` — browser verification ran and **failed for every candidate**; the finding is **demoted** from vulnerable to excluded (false positive for this target).
 - `[+] Upload XSS` — uploaded file is served with an executable content type (`text/html`, `image/svg+xml`).
 - `[+] XSS (forged client-side signature)` — XSS found by forging a client-side signature.
+
+**Browser-verified triage:** when `--browser` is used, every reflection candidate is execution-tested. Findings that fail all candidates are demoted to *excluded* and no longer counted as vulnerable. The final summary reports `verified / open / excluded` counts. Use `--verified-only` to display and report **only confirmed findings**.
 
 ## Testing
 

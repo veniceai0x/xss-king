@@ -546,6 +546,13 @@ try {
   assert.ok(forged.some((r) => r.vulnerable && r.viaSignature), 'forged signature should yield reflected XSS');
   console.log('PASS signature: client-side signature forging detects reflected XSS');
 
+  const { c, badge } = await import('../src/modules/output.js');
+  process.env.NO_COLOR = '1';
+  assert.equal(c.green('x'), 'x', 'colors disabled with NO_COLOR');
+  assert.equal(badge('+', 'ok'), '[+]', 'badge plain when colors disabled');
+  delete process.env.NO_COLOR;
+  console.log('PASS output: color helpers respect NO_COLOR and TTY');
+
   console.log('\nAll tests passed.');
 } finally {
   server.close();

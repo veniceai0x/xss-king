@@ -16,6 +16,9 @@ import { launchBrowser, renderPage, verifyXss, crawlRendered, submitFormAndVerif
 import { findFileForms, auditUploads } from './modules/upload.js';
 import { detectPageCSP, scriptPolicySummary, detectServerError } from './modules/csp.js';
 import { detectSignedForms, forgeAndScan } from './modules/signature.js';
+import { c, badge } from './modules/output.js';
+
+let VERIFIED_ONLY = false;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -33,6 +36,7 @@ function parseArgs(argv) {
     else if (arg === '-w' || arg === '--wordlist') args.wordlist = argv[++i];
     else if (arg === '-r' || arg === '--report') args.reportDir = argv[++i];
     else if (arg === '--no-report') args.noReport = true;
+    else if (arg === '--verified-only') args.verifiedOnly = true;
     else if (arg === '--max-params') args.maxParams = Number(argv[++i]);
     else if (arg === '--skip-hidden') args.skipHidden = true;
     else if (arg === '--skip-scan') args.skipScan = true;
@@ -90,6 +94,7 @@ Options:
   -w, --wordlist <file>  Parameter wordlist (default: data/params.txt)
   -r, --report <dir>     Report output dir (default: reports/)
   --no-report            Disable automatic report writing
+  --verified-only        Only show browser-verified findings (hides unconfirmed candidates)
   --crawl [n]            Crawl up to n same-origin pages (default: 5; auto for bare domains)
   --no-crawl             Disable crawling
   --hidden-pages <n>     Pages to probe for hidden params (default: 1)
@@ -198,8 +203,10 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
       for (const form of signedForms) {
         const forged = await forgeAndScan(form, { onResponse: collectBody });
         for (const r of forged) {
-          console.log(`[+] XSS (forged client-side signature): param="${r.param}" context=${r.context}`);
-          console.log(`    ${r.url}`);
+          if (!VERIFIED_ONLY) {
+            console.log(`${c.yellow('[+]')} ${c.yellow(`XSS (forged client-side signature): param="${r.param}" context=${r.context}`)}`);
+            console.log(`    ${c.gray(r.url)}`);
+          }
         }
         scanResults = [...scanResults, ...forged];
       }
@@ -274,11 +281,13 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
         console.log(`[*] DOM XSS findings (incl. probe responses): ${domFindings.length}`);
       }
     }
-    for (const r of scanResults) {
-      if (r.vulnerable && !r.viaName) {
-        const label = r.method === 'POST' ? 'XSS (POST form)' : 'XSS';
-        console.log(`[+] ${label}: param="${r.param}" context=${r.context} payload=${r.payload}`);
-        console.log(`    ${r.url}`);
+    if (!VERIFIED_ONLY) {
+      for (const r of scanResults) {
+        if (r.vulnerable && !r.viaName) {
+          const label = r.method === 'POST' ? 'XSS (POST form)' : 'XSS';
+          console.log(`${c.yellow('[+]')} ${label}: param="${r.param}" context=${r.context} payload=${r.payload}`);
+          console.log(`    ${c.gray(r.url)}`);
+        }
       }
     }
     const vulnerable = scanResults.filter((r) => r.vulnerable);
@@ -290,6 +299,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  VERIFIED_ONLY = Boolean(args.verifiedOnly);
   if (args.help || !args.url) {
     usage();
     process.exit(args.help ? 0 : 1);
@@ -362,21 +372,25 @@ async function main() {
         if (/^https?:\/\//.test(r.url)) candidateUrls.push(r.url);
         else continue;
       }
+      r.verificationAttempted = true;
       r.verified = false;
       for (const u of candidateUrls) {
         if (await verifyXss(browserSession.context, u, { interact: true })) {
-          const c = (r.candidates || []).find((x) => x.url === u);
-          if (c) {
-            r.payload = c.payload;
-            r.context = c.context;
+          const cand = (r.candidates || []).find((x) => x.url === u);
+          if (cand) {
+            r.payload = cand.payload;
+            r.context = cand.context;
           }
           r.url = u;
           r.verified = true;
-          console.log(`[+] Verified in browser (payload executed): ${u}`);
+          console.log(`${c.green('[+]')} ${c.green(`Verified in browser (payload executed): ${u}`)}`);
           break;
         }
       }
-      if (!r.verified) console.log(`[?] Reflected but did not execute in browser: ${r.url}`);
+      if (!r.verified) {
+        r.excluded = true;
+        if (!VERIFIED_ONLY) console.log(`${c.gray('[?]')} ${c.gray(`Reflected but did not execute in browser (excluded): ${r.url}`)}`);
+      }
     }
     const allForms = pageResults.flatMap((r) =>
       extractForms(r.discovered.baseline.body || '', r.url).map((f) => ({ ...f, pageUrl: r.url }))
@@ -397,7 +411,7 @@ async function main() {
             payload,
           });
           if (res.fired) {
-            console.log(`[+] VERIFIED via browser form submission: param="${field}" payload=${payload}`);
+            console.log(`${c.green('[+]')} ${c.green(`VERIFIED via browser form submission: param="${field}" payload=${payload}`)}`);
             console.log(`    ${res.url}`);
             allReflected.push({
               param: field,
@@ -417,10 +431,15 @@ async function main() {
       }
     }
   }
+  for (const r of allReflected) {
+    if (r.excluded) r.vulnerable = false;
+  }
   if (browserSession) await browserSession.close();
   const vulnerable = allReflected.filter((r) => r.vulnerable);
   const hiddenCount = pageResults.reduce((n, r) => n + r.hiddenFindings.length, 0);
-  console.log(`\n[*] Scan complete: ${pageResults.length} page(s), ${vulnerable.length} reflected XSS, ${hiddenCount} hidden param(s), ${allDomFindings.length} DOM finding(s)`);
+  const verifiedCount = allReflected.filter((r) => r.verified).length;
+  const excludedCount = allReflected.filter((r) => r.excluded).length;
+  console.log(`\n${c.bold('[*] Scan complete:')} ${pageResults.length} page(s), ${c.green(`${verifiedCount} verified`)}, ${vulnerable.length} open, ${c.gray(`${excludedCount} excluded after browser verification`)}, ${hiddenCount} hidden param(s), ${allDomFindings.length} DOM finding(s)`);
 
   if (args.reportDir) {
     const report = {
@@ -462,7 +481,7 @@ async function main() {
           js: r.discovered.jsParams,
           hidden: r.hiddenFindings,
         },
-        reflectedXss: r.scanResults,
+        reflectedXss: args.verifiedOnly ? r.scanResults.filter((x) => x.verified) : r.scanResults,
       })),
       domXss: allDomFindings,
     };

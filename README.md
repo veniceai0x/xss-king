@@ -1,6 +1,6 @@
 # XSS-King
 
-An advanced, context-aware XSS scanner CLI with automatic parameter discovery, hidden parameter detection, DOM XSS analysis, file-upload auditing, client-side signature forging, CSP awareness, and **headless-browser verification** that confirms payloads actually execute.
+An advanced, context-aware XSS scanner CLI with HTML/form/API input discovery, encoding-aware GET and POST requests, hidden parameter detection, DOM XSS analysis, file-upload auditing, client-side signature forging, CSP awareness, and **headless-browser verification** that confirms payloads actually execute.
 
 > **Only use against systems you are authorized to test.**
 
@@ -8,9 +8,9 @@ An advanced, context-aware XSS scanner CLI with automatic parameter discovery, h
 
 | Capability | Details |
 |---|---|
-| Parameter discovery | HTML params, JS-referenced params, hidden params (wordlist similarity probing) |
+| Parameter discovery | HTML inputs, JS-referenced params, same-origin API calls, and hidden params confirmed by control + repeatable marker probes |
 | Context-aware payloads | HTML, tag, attribute, and JS string contexts (single/double/backtick/template literal) |
-| GET & POST scanning | Query params, GET form actions, POST forms with CSRF/hidden-field preservation and cookie jars |
+| GET & POST scanning | Correctly encoded query URLs; form values/state preservation; URL-encoded, JSON, multipart, and text bodies; cookie jars |
 | Param-name injection | Detects server-side evaluation of parameter **names** (e.g. AngularJS `$parse`) |
 | DOM XSS analysis | Source→sink taint tracking in inline and external scripts, incl. minified code |
 | File-upload auditing | Tests extension/content/null-byte upload vectors; flags files served as `text/html` or `image/svg+xml` |
@@ -21,7 +21,7 @@ An advanced, context-aware XSS scanner CLI with automatic parameter discovery, h
 | CSP awareness | Parses meta/header CSP, reports the effective script policy (inline blocked/allowed, external hosts, `data:` allowance) and detects server error disclosure (FreeMarker/SSTI surface) |
 | Browser verification | Headless Chromium confirms execution with per-probe numeric canaries, dialog-message matching, clean-control checks, and repeated attempts |
 | Context-validated variants | Deterministic JavaScript Unicode-escape variants complement the curated HTML/attribute payloads; every candidate still requires reflection and execution checks |
-| Evidence reporting | JSON and HTML reports include control/attack attempts, dialog messages, repeat counts, and DOM source line/column locations |
+| Evidence reporting | JSON and HTML reports include API inventory, control/attack attempts, dialog messages, repeat counts, and DOM source line/column locations |
 | Browser form submission | Fills and submits real forms in the browser so client-side JS runs, then verifies the result page with a canary |
 | Reports | Console output plus a self-contained HTML report with evidence links |
 
@@ -91,7 +91,7 @@ node src/cli.js https://target.example -r ./my-report
 | `--crawl [n]` | Crawl up to n same-origin pages (default 5) |
 | `--no-crawl` | Disable crawling |
 | `--hidden-pages <n>` | Pages to probe for hidden params (default 1) |
-| `--max-params <n>` | Cap params scanned per page (default 100) |
+| `--max-params <n>` | Cap params scanned per page (default: all discovered inputs; use n to limit) |
 | `--skip-hidden` | Skip hidden parameter discovery |
 | `--skip-scan` | Skip reflected XSS scanning |
 | `--skip-dom` | Skip DOM XSS analysis |
@@ -108,9 +108,9 @@ node src/cli.js https://target.example -r ./my-report
 
 ## How it works
 
-1. **Discover** — fetch the page, extract HTML/JS parameters, probe a wordlist for hidden parameters.
+1. **Discover** — fetch the page, extract HTML inputs, JS parameters, and same-origin API calls; confirm hidden parameters with a control request and two distinct marker reflections instead of treating every response change as a finding.
 2. **Analyze** — static DOM XSS taint tracking over inline/external scripts with sanitizer detection (flows through `escapeHtml`/`encodeURIComponent`/`DOMPurify`/`textContent` are downgraded to low confidence); CSP policy parsing; server error disclosure detection.
-3. **Scan** — context-aware payload probes per parameter and per form (GET actions, POST forms), param-name injection probes, double-encoding and overlong UTF-8 bypass passes, optional filter/WAF fingerprinting (`--fingerprint`) that classifies per-character reflection and skips blocked payloads, file-upload audits, and client-side signature forging.
+3. **Scan** — context-aware payload probes for every discovered input by default, including GET actions, non-GET forms, and same-origin JSON APIs. Requests preserve real form values and use the correct body encoding. Param-name injection, double-encoding/overlong UTF-8 bypasses, optional filter fingerprinting, upload audits, and signature forging are also included. Use `--max-params n` only when a smaller scan is needed.
 4. **Verify (browser mode)** — every raw-reflection candidate is loaded in headless Chromium. A numeric canary is embedded in each payload and matched against dialog messages, so unrelated page alerts do not count. GET candidates also receive a clean-control check, and the default oracle requires two consecutive executions (`--verify-repeats` can raise this to five). Forms are filled and submitted in the browser with canary matching as well.
 5. **Report** — console summary plus an HTML/JSON report with evidence URLs, control/attack attempts, dialog messages, verification counts, and DOM source locations.
 
@@ -126,18 +126,20 @@ Console output is colorized in a terminal (green = verified, yellow = candidates
 
 - `[+] Verified in browser (n/n canary executions)` — the same payload canary **executed repeatedly** in a real browser, with a clean control where applicable. Highest confidence.
 - `[+] VERIFIED via browser form submission` — execution confirmed via real form submit.
-- `[+] XSS ...` / `VULNERABLE` — raw reflection found, but execution was **not** confirmed (may be blocked by CSP, encoding, or context).
+- `[?] XSS ...` — raw reflection found, but execution was **not** confirmed (may be blocked by CSP, encoding, or context).
 - `[?] Reflected but did not execute in browser (excluded)` — browser verification ran and **failed for every candidate**; the finding is **demoted** from vulnerable to excluded (false positive for this target).
-- `[+] Upload XSS` — uploaded file is served with an executable content type (`text/html`, `image/svg+xml`).
-- `[+] XSS (forged client-side signature)` — XSS found by forging a client-side signature.
+- `[?] Upload XSS` — uploaded file is served with an executable content type (`text/html`, `image/svg+xml`), but execution is not yet confirmed.
+- `[?] XSS (forged client-side signature)` — reflection found by forging a client-side signature; browser confirmation is still required.
+- `[!] likely DOM XSS` — high-confidence static source-to-sink flow; it remains a candidate until execution is verified.
 - `[?] possible DOM XSS` — low-confidence DOM finding: minified script, postMessage source, or tainted flow passed through a sanitizer.
+- `[*] Confirmed hidden params` — discovery only: a control request and repeatable marker reflection confirmed the parameter; this is not an XSS verdict.
 
 **Browser-verified triage:** when `--browser` is used, every reflection candidate is execution-tested. Findings that fail all candidates are demoted to *excluded* and no longer counted as vulnerable. The final summary reports `verified / open / excluded` counts. Use `--verified-only` to display and report **only confirmed findings**.
 
 ## Testing
 
 ```bash
-node test/local-test.js      # HTTP scanner, discovery, uploads, signatures, CSP
+node test/local-test.js      # HTTP scanner, forms/APIs, hidden params, uploads, signatures, CSP
 node test/flags-test.js      # CLI flag validation
 node test/browser-test.js    # browser verification (skips gracefully without Playwright)
 ```

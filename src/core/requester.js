@@ -77,6 +77,15 @@ export function buildUrl(base, param, value) {
   return u.toString();
 }
 
+export function buildRawUrl(base, param, rawValue) {
+  const u = new URL(base);
+  const hash = u.hash;
+  u.hash = '';
+  const baseWithoutHash = u.toString().replace(/\?$/, '');
+  const separator = u.search ? '&' : '?';
+  return `${baseWithoutHash}${separator}${encodeURIComponent(param)}=${rawValue}${hash}`;
+}
+
 export async function mapLimit(items, limit, fn) {
   const results = new Array(items.length);
   let next = 0;

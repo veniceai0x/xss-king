@@ -1,4 +1,4 @@
-import { request, buildUrl, mapLimit } from '../core/requester.js';
+import { request, buildUrl, buildRawUrl, mapLimit } from '../core/requester.js';
 import { detectContext } from '../core/context.js';
 import { payloadsFor, payloadVariantsFor, withCanary, overlongEncode } from '../core/generator.js';
 import { analyzeMarkerReflection, fingerprintFilters, filterPayloadsByProfile, describeProfile } from './fingerprint.js';
@@ -84,7 +84,7 @@ async function probeAndVerify(send, evidenceUrl, onResponse, payloadFn = payload
 }
 
 export async function scanParam(baseUrl, param, { onResponse, fingerprint = false } = {}) {
-  const rawUrl = (raw) => `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${param}=${raw}`;
+  const rawUrl = (raw) => buildRawUrl(baseUrl, param, raw);
   const result = await probeAndVerify(
     (value) => (value.startsWith(RAW_PREFIX) ? request(rawUrl(value.slice(RAW_PREFIX.length))) : request(buildUrl(baseUrl, param, value))),
     (value) => (value.startsWith(RAW_PREFIX) ? rawUrl(value.slice(RAW_PREFIX.length)) : buildUrl(baseUrl, param, value)),
@@ -98,28 +98,83 @@ export async function scanParam(baseUrl, param, { onResponse, fingerprint = fals
   return { param, controlUrl: control.toString(), ...result };
 }
 
+const SKIPPED_FIELD_TYPES = new Set(['file', 'submit', 'button', 'image', 'reset']);
+
+function fieldType(form, field) {
+  return form.types?.[field] || 'text';
+}
+
+function scanableField(form, field) {
+  const type = fieldType(form, field);
+  if (SKIPPED_FIELD_TYPES.has(type) || form.disabled?.[field]) return false;
+  if ((type === 'checkbox' || type === 'radio') && !form.checked?.[field]) return false;
+  return true;
+}
+
+function actualFieldValue(form, field) {
+  if (Object.prototype.hasOwnProperty.call(form.values || {}, field)) return String(form.values[field]);
+  const type = fieldType(form, field);
+  const pattern = form.patterns?.[field] || '';
+  if (type === 'email' || pattern.includes('@')) return 'test@example.com';
+  if (pattern.includes('http')) return 'https://example.com';
+  if (type === 'number' || type === 'range') return form.min?.[field] || '1';
+  if (type === 'checkbox' || type === 'radio') return form.values?.[field] || 'on';
+  return '';
+}
+
+function formEntries(form, target, value) {
+  const entries = [];
+  for (const field of form.fields) {
+    if (!scanableField(form, field)) continue;
+    entries.push([field, field === target ? value : actualFieldValue(form, field)]);
+  }
+  return entries;
+}
+
+function formRequest(form, target, value) {
+  const entries = formEntries(form, target, value);
+  const method = form.method || 'POST';
+  const enctype = (form.enctype || form.contentType || 'application/x-www-form-urlencoded').toLowerCase().split(';')[0];
+  if (enctype === 'application/json') {
+    return {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(Object.fromEntries(entries)),
+    };
+  }
+  if (enctype === 'multipart/form-data') {
+    const data = new FormData();
+    for (const [field, fieldValue] of entries) data.append(field, String(fieldValue));
+    return { method, body: data };
+  }
+  if (enctype === 'text/plain') {
+    return {
+      method,
+      headers: { 'content-type': 'text/plain' },
+      body: entries.map(([field, fieldValue]) => `${field}=${fieldValue}`).join('\r\n'),
+    };
+  }
+  if (enctype !== 'application/x-www-form-urlencoded') return null;
+  const data = new URLSearchParams();
+  for (const [field, fieldValue] of entries) data.append(field, String(fieldValue));
+  return {
+    method,
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: data.toString(),
+  };
+}
+
 export async function scanPostParam(form, field, { onResponse } = {}) {
   const uniq = String(Math.floor(100000000 + Math.random() * 900000000));
   const uniquePayloads = (list) => list.map((p) => withCanary(p, uniq));
   const send = (value) => {
-    const data = new URLSearchParams();
-    for (const f of form.fields) {
-      let fallback = 'test';
-      if (form.types?.[f] === 'email') fallback = 'test@example.com';
-      const pattern = form.patterns?.[f] || '';
-      if (pattern.includes('http')) fallback = 'https://example.com';
-      else if (pattern.includes('@')) fallback = 'test@example.com';
-      data.set(f, f === field ? value : (form.values?.[f] ?? fallback));
-    }
-    return request(form.action, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: data.toString(),
-    });
+    const options = formRequest(form, field, value);
+    if (!options) return Promise.resolve({ ok: false, error: 'unsupported form encoding' });
+    return request(form.action, options);
   };
-  const result = await probeAndVerify(send, () => `${form.action} (POST field: ${field})`, onResponse, payloadVariantsFor);
+  const result = await probeAndVerify(send, () => form.action, onResponse, payloadVariantsFor);
 
-  for (const payload of uniquePayloads(payloadVariantsFor('html').slice(0, 2))) {
+  for (const payload of (form.skipStoredCheck ? [] : uniquePayloads(payloadVariantsFor('html').slice(0, 2)))) {
     const submit = await send(payload);
     if (!submit.ok) continue;
     onResponse?.(submit.body);
@@ -132,18 +187,19 @@ export async function scanPostParam(form, field, { onResponse } = {}) {
       return {
         param: field,
         form: form.action,
-        method: 'POST',
+        method: form.method || 'POST',
         stored: true,
         vulnerable: true,
         context: detectContext(view.body, idx),
         payload,
+        canary: uniq,
         url: viewUrl,
       };
     }
   }
 
   if (!result) return null;
-  return { param: field, form: form.action, method: 'POST', ...result };
+  return { param: field, form: form.action, method: form.method || 'POST', ...result };
 }
 
 export async function scanParams(baseUrl, params, { limit = 5, onResponse, fingerprint = false } = {}) {
@@ -174,7 +230,7 @@ function buildNameUrl(baseUrl, triggerParam, name, value = 'x') {
   return u.toString();
 }
 
-export async function scanParamNames(baseUrl, params, { limit = 3, maxNames = 10, onResponse } = {}) {
+export async function scanParamNames(baseUrl, params, { limit = 3, maxNames = Infinity, onResponse } = {}) {
   const findings = [];
   const jobs = params.slice(0, maxNames);
   let next = 0;
@@ -208,11 +264,36 @@ export async function scanParamNames(baseUrl, params, { limit = 3, maxNames = 10
   return findings;
 }
 
-export async function scanPostForms(forms, { limit = 5, maxFieldsPerForm = 10, onResponse } = {}) {
-  const postForms = forms.filter((f) => f.method === 'POST');
+export async function scanApis(apis, { limit = 5, onResponse, fingerprint = false } = {}) {
+  const jobs = [];
+  for (const api of apis) {
+    for (const field of api.fields || []) jobs.push({ api, field });
+  }
+  return mapLimit(jobs, limit, async ({ api, field }) => {
+    if (api.method === 'GET') {
+      const results = await scanParams(api.url, [field], { limit: 1, onResponse, fingerprint });
+      return results[0] ? { ...results[0], api: true } : null;
+    }
+    const result = await scanPostParam({
+      action: api.url,
+      method: api.method,
+      enctype: 'application/json',
+      fields: api.fields,
+      values: api.values || {},
+      types: {},
+      pageUrl: api.pageUrl,
+      skipStoredCheck: true,
+    }, field, { onResponse });
+    return result ? { ...result, api: true } : null;
+  });
+}
+
+export async function scanPostForms(forms, { limit = 5, maxFieldsPerForm = Infinity, onResponse } = {}) {
+  const postForms = forms.filter((f) => f.method !== 'GET');
   const jobs = [];
   for (const form of postForms) {
-    for (const field of form.fields.slice(0, maxFieldsPerForm)) {
+    const fields = form.fields.filter((field) => scanableField(form, field));
+    for (const field of fields.slice(0, maxFieldsPerForm)) {
       jobs.push({ form, field });
     }
   }

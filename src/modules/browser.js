@@ -147,18 +147,15 @@ export async function submitFormAndVerify(context, { pageUrl, formAction, fieldN
   const dialogs = [];
   let fired = false;
   let submitStarted = false;
-  let navigated = false;
-  let initialUrl = pageUrl;
   page.on('dialog', async (dialog) => {
     const message = dialog.message();
     const matched = expected === null || message.includes(expected);
     dialogs.push({ type: dialog.type(), message: expected !== null && matched ? message : null, matched });
-    if (submitStarted && (navigated || page.url() !== initialUrl) && matched) fired = true;
+    if (submitStarted && matched) fired = true;
     await dialog.dismiss();
   });
   try {
     await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout });
-    initialUrl = page.url();
     await page.waitForTimeout(800);
     const forms = await page.$$('form');
     let form = forms[0];
@@ -176,7 +173,7 @@ export async function submitFormAndVerify(context, { pageUrl, formAction, fieldN
     await field.fill(payload);
     submitStarted = true;
     await Promise.all([
-      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }).then(() => { navigated = true; }).catch(() => {}),
+      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => {}),
       form.evaluate((f) => {
         const btn = f.querySelector('input[type="submit"], button[type="submit"], button:not([type])');
         if (btn) btn.click();

@@ -15,6 +15,8 @@ An advanced, context-aware XSS scanner CLI with automatic parameter discovery, h
 | DOM XSS analysis | Source→sink taint tracking in inline and external scripts, incl. minified code |
 | File-upload auditing | Tests extension/content/null-byte upload vectors; flags files served as `text/html` or `image/svg+xml` |
 | Encoding bypasses | Double-URL-encoding pass and overlong UTF-8 pass for filters that decode after filtering |
+| Filter fingerprinting | `--fingerprint` probes how each special character is reflected (raw / HTML-encoded / URL-encoded / stripped) and skips payloads containing blocked characters |
+| Sanitizer-aware DOM analysis | Detects tainted data flowing through sanitizers (`escapeHtml`, `encodeURIComponent`, `DOMPurify`, `textContent`, …) and downgrades those findings to low confidence, reducing false positives |
 | Client-side signatures | Detects hash-based hidden signature fields and forges valid signatures (SHA-256/SHA-1/MD5, multiple encodings) |
 | CSP awareness | Parses meta/header CSP, reports the effective script policy (inline blocked/allowed, external hosts, `data:` allowance) and detects server error disclosure (FreeMarker/SSTI surface) |
 | Browser verification | Headless Chromium confirms execution; tries **all** reflection candidates until one executes |
@@ -90,6 +92,7 @@ node src/cli.js https://target.example -r ./my-report
 | `--dom-sources <list>` | DOM source groups (default: all) |
 | `--dom-sinks <list>` | DOM sink groups (default: all) |
 | `--skip-dom-minified` | Skip minified script analysis |
+| `--fingerprint` | Probe reflection filters/WAF: classify per-character reflection and skip payloads with blocked characters |
 | `-H, --header <h>` | Custom header, repeatable |
 | `--cookie <string>` | Cookie header value |
 | `--delay <ms>` | Delay between requests |
@@ -100,8 +103,8 @@ node src/cli.js https://target.example -r ./my-report
 ## How it works
 
 1. **Discover** — fetch the page, extract HTML/JS parameters, probe a wordlist for hidden parameters.
-2. **Analyze** — static DOM XSS taint tracking over inline/external scripts; CSP policy parsing; server error disclosure detection.
-3. **Scan** — context-aware payload probes per parameter and per form (GET actions, POST forms), param-name injection probes, double-encoding and overlong UTF-8 bypass passes, file-upload audits, and client-side signature forging.
+2. **Analyze** — static DOM XSS taint tracking over inline/external scripts with sanitizer detection (flows through `escapeHtml`/`encodeURIComponent`/`DOMPurify`/`textContent` are downgraded to low confidence); CSP policy parsing; server error disclosure detection.
+3. **Scan** — context-aware payload probes per parameter and per form (GET actions, POST forms), param-name injection probes, double-encoding and overlong UTF-8 bypass passes, optional filter/WAF fingerprinting (`--fingerprint`) that classifies per-character reflection and skips blocked payloads, file-upload audits, and client-side signature forging.
 4. **Verify (browser mode)** — every raw-reflection candidate is loaded in headless Chromium; all candidates are tried until one executes. Forms are additionally filled and submitted in the browser so client-side JavaScript runs naturally, and the result page is checked for execution.
 5. **Report** — console summary plus an HTML/JSON report with evidence URLs and VERIFIED/VULNERABLE badges.
 
@@ -115,6 +118,7 @@ Console output is colorized in a terminal (green = verified, yellow = candidates
 - `[?] Reflected but did not execute in browser (excluded)` — browser verification ran and **failed for every candidate**; the finding is **demoted** from vulnerable to excluded (false positive for this target).
 - `[+] Upload XSS` — uploaded file is served with an executable content type (`text/html`, `image/svg+xml`).
 - `[+] XSS (forged client-side signature)` — XSS found by forging a client-side signature.
+- `[?] possible DOM XSS` — low-confidence DOM finding: minified script, postMessage source, or tainted flow passed through a sanitizer.
 
 **Browser-verified triage:** when `--browser` is used, every reflection candidate is execution-tested. Findings that fail all candidates are demoted to *excluded* and no longer counted as vulnerable. The final summary reports `verified / open / excluded` counts. Use `--verified-only` to display and report **only confirmed findings**.
 

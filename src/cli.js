@@ -44,6 +44,7 @@ function parseArgs(argv) {
     else if (arg === '--dom-sources') args.domSources = argv[++i].split(',').map((s) => s.trim());
     else if (arg === '--dom-sinks') args.domSinks = argv[++i].split(',').map((s) => s.trim());
     else if (arg === '--skip-dom-minified') args.skipDomMinified = true;
+    else if (arg === '--fingerprint') args.fingerprint = true;
     else if (arg === '--crawl') {
       const next = argv[i + 1];
       if (next && !next.startsWith('-') && !Number.isNaN(Number(next))) {
@@ -105,6 +106,9 @@ Options:
   --dom-sources <list>   DOM source groups: ${DOM_SOURCE_GROUPS.join(',')} (default: all)
   --dom-sinks <list>     DOM sink groups: ${DOM_SINK_GROUPS.join(',')} (default: all)
   --skip-dom-minified    Skip analysis of minified scripts
+  --fingerprint          Probe reflection filters/WAF: classify how each special
+                         character is reflected (raw/encoded/stripped) and skip
+                         payloads containing blocked characters
   -H, --header <h>       Custom header, repeatable (e.g. -H "Authorization: Bearer token")
   --cookie <string>      Cookie header value (e.g. --cookie "session=abc")
   --delay <ms>           Delay between requests (politeness/rate limiting)
@@ -175,7 +179,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
       console.log(`[*] Param list truncated to ${scanList.length} of ${allParams.length} (use --max-params to raise)`);
     }
     console.log(`[*] Scanning ${scanList.length} params for XSS...`);
-    scanResults = await scanParams(page.url, scanList, { onResponse: collectBody });
+    scanResults = await scanParams(page.url, scanList, { onResponse: collectBody, fingerprint: args.fingerprint });
     const forms = extractForms(discovered.baseline.body, page.url).map((f) => ({ ...f, pageUrl: page.url }));
     const postForms = forms.filter((f) => f.method === 'POST');
     if (postForms.length > 0) {
@@ -187,7 +191,7 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
     if (getForms.length > 0) {
       console.log(`[*] Scanning ${getForms.length} GET form(s)...`);
       for (const form of getForms) {
-        const formResults = await scanParams(form.action, form.fields, { onResponse: collectBody });
+        const formResults = await scanParams(form.action, form.fields, { onResponse: collectBody, fingerprint: args.fingerprint });
         for (const r of formResults) {
           if (r.vulnerable) {
             console.log(`[+] XSS (GET form): param="${r.param}" context=${r.context} payload=${r.payload}`);
@@ -289,6 +293,10 @@ async function scanPage(page, args, wordlist, hiddenBudget) {
           console.log(`    ${c.gray(r.url)}`);
         }
       }
+    }
+    const withProfile = scanResults.filter((r) => r.profileDescription);
+    if (withProfile.length > 0) {
+      console.log(`[*] Filter fingerprint: ${withProfile[0].profileDescription}`);
     }
     const vulnerable = scanResults.filter((r) => r.vulnerable);
     console.log(`[*] Done. ${vulnerable.length} potentially vulnerable param(s) out of ${scanList.length} scanned.`);
@@ -444,7 +452,7 @@ async function main() {
   if (args.reportDir) {
     const report = {
       tool: 'xss-king',
-      version: '0.2.0',
+      version: '0.3.0',
       generatedAt: new Date().toISOString(),
       target: args.url,
       crawl: {
